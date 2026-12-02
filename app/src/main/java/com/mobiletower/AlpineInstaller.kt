@@ -13,25 +13,66 @@ import java.util.zip.GZIPInputStream
 
 object AlpineInstaller {
     private const val BASE = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/"
-    private const val ARCHIVE = "alpine-minirootfs-3.24.4-aarch64.tar.gz"
+    private const val FALLBACK_ARCHIVE = "alpine-minirootfs-3.21.3-aarch64.tar.gz"
     private const val MAX_DOWNLOAD = 80L * 1024L * 1024L
     private const val MAX_EXTRACTED = 700L * 1024L * 1024L
 
-    fun isInstalled(context: Context): Boolean =
-        File(context.filesDir, "linux-rootfs/.mobile-tower-installed").isFile
+    fun rootfsDir(context: Context): File = File(context.filesDir, "linux-rootfs")
+
+    fun homeDir(context: Context): File = File(rootfsDir(context), "home/tower")
+
+    fun ensureWorkspaceDirs(context: Context) {
+        val root = rootfsDir(context)
+        val dirs = listOf(
+            "home/tower",
+            "home/tower/Desktop",
+            "home/tower/Documents",
+            "home/tower/Downloads",
+            "home/tower/Notes",
+            "tmp"
+        )
+        dirs.forEach { rel ->
+            val d = File(root, rel)
+            if (!d.exists()) d.mkdirs()
+        }
+        val welcome = File(root, "home/tower/Notes/Welcome.md")
+        if (!welcome.exists()) {
+            welcome.writeText(
+                "# MOBILE TOWER Workspace\n\n" +
+                    "This directory lives inside your Android device's private Linux rootfs storage.\n" +
+                    "Files created in Finder, Terminal, Notes, or downloaded in the Browser appear here.\n"
+            )
+        }
+    }
+
+    fun isInstalled(context: Context): Boolean {
+        val root = rootfsDir(context)
+        return File(root, ".mobile-tower-installed").isFile &&
+            File(root, "bin/sh").exists()
+    }
+
+    fun installedVersion(context: Context): String? {
+        val marker = File(rootfsDir(context), ".mobile-tower-installed")
+        return if (marker.isFile) marker.readText().trim() else null
+    }
 
     fun install(context: Context, progress: (String) -> Unit) {
-        val root = File(context.filesDir, "linux-rootfs")
-        val archive = File(context.cacheDir, ARCHIVE)
+        val root = rootfsDir(context)
         val staging = File(context.filesDir, "linux-rootfs-staging")
+        val archiveName = resolveLatestMinirootfsName(progress)
+        val archive = File(context.cacheDir, archiveName)
+
         try {
-            progress("Downloading Alpine Linux ARM64 base (about 4 MB)…")
-            val expected = URL(BASE + ARCHIVE + ".sha256").openStream().bufferedReader().use {
-                it.readText().trim().split(Regex("\\s+")).first().lowercase()
-            }
+            progress("Fetching SHA-256 checksum for $archiveName…")
+            val expected = fetchText(BASE + archiveName + ".sha256")
+                .trim()
+                .split(Regex("\\s+"))
+                .first()
+                .lowercase()
             require(expected.matches(Regex("[a-f0-9]{64}"))) { "Invalid checksum response" }
 
-            val connection = (URL(BASE + ARCHIVE).openConnection() as HttpURLConnection).apply {
+            progress("Downloading $archiveName…")
+            val connection = (URL(BASE + archiveName).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20000
                 readTimeout = 60000
                 instanceFollowRedirects = true
@@ -51,7 +92,7 @@ object AlpineInstaller {
             }
             connection.disconnect()
 
-            progress("Verifying Alpine download…")
+            progress("Verifying SHA-256 integrity…")
             val digest = MessageDigest.getInstance("SHA-256")
             FileInputStream(archive).use { input ->
                 val buffer = ByteArray(64 * 1024)
@@ -64,7 +105,7 @@ object AlpineInstaller {
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             require(actual == expected) { "Alpine checksum verification failed" }
 
-            progress("Extracting Linux filesystem…")
+            progress("Extracting Alpine ARM64 rootfs…")
             if (staging.exists()) staging.deleteRecursively()
             staging.mkdirs()
             var extracted = 0L
@@ -97,12 +138,53 @@ object AlpineInstaller {
                     }
                 }
             }
-            File(staging, ".mobile-tower-installed").writeText("Alpine 3.24.4 aarch64")
+
+            // Preserve any existing user files from /home/tower before swapping staging into rootfs
+            val existingUserHome = File(root, "home/tower")
+            val stagedUserHome = File(staging, "home/tower")
+            if (existingUserHome.exists()) {
+                stagedUserHome.mkdirs()
+                existingUserHome.copyRecursively(stagedUserHome, overwrite = false)
+            }
+
+            val etcDir = File(staging, "etc")
+            etcDir.mkdirs()
+            val resolv = File(etcDir, "resolv.conf")
+            if (!resolv.exists()) {
+                resolv.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+            }
+
+            File(staging, ".mobile-tower-installed").writeText(archiveName.removeSuffix(".tar.gz"))
             if (root.exists()) root.deleteRecursively()
             check(staging.renameTo(root)) { "Could not finalize Linux filesystem" }
-            progress("Alpine Linux ARM64 base installed. Runtime launcher is the next step.")
+            ensureWorkspaceDirs(context)
+            progress("Alpine Linux ARM64 base installed ($archiveName).")
         } finally {
             archive.delete()
+        }
+    }
+
+    private fun resolveLatestMinirootfsName(progress: (String) -> Unit): String {
+        return try {
+            progress("Checking latest Alpine Linux ARM64 release manifest…")
+            val yaml = fetchText(BASE + "latest-releases.yaml")
+            val match = Regex("""file:\s*(alpine-minirootfs-[^\s]+-aarch64\.tar\.gz)""").find(yaml)
+            match?.groupValues?.getOrNull(1) ?: FALLBACK_ARCHIVE
+        } catch (_: Exception) {
+            FALLBACK_ARCHIVE
+        }
+    }
+
+    private fun fetchText(urlString: String): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 20000
+            instanceFollowRedirects = true
+        }
+        return try {
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
         }
     }
 

@@ -1,0 +1,76 @@
+package com.mobiletower
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class LinuxRuntimeAndTerminalTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private lateinit var rootfs: File
+    private lateinit var runtime: LinuxRuntimeManager
+    private lateinit var terminal: TerminalProcessManager
+
+    @Before
+    fun setup() {
+        rootfs = tempFolder.newFolder("linux-rootfs")
+        File(rootfs, "home/tower/docs").mkdirs()
+        File(rootfs, "home/tower/notes.md").writeText("hello")
+        File(rootfs, "tmp").mkdirs()
+        runtime = LinuxRuntimeManager(
+            rootfsDir = rootfs,
+            nativeLibDir = null,
+            systemShellPath = "/bin/sh",
+            deviceAbis = listOf("arm64-v8a")
+        )
+        terminal = TerminalProcessManager(runtime, rootfs)
+    }
+
+    @Test
+    fun `executes uname and MOBILE_TOWER_READY self test`() {
+        val selfTest = runtime.runSelfTest()
+        assertTrue("Expected self test to pass: ${selfTest.stderr}", selfTest.passed)
+        assertEquals(0, selfTest.exitCode)
+        assertTrue(selfTest.stdout.contains("MOBILE_TOWER_READY"))
+    }
+
+    @Test
+    fun `enforces command timeout and captures stderr`() {
+        val res = runtime.executeCommand("sleep 3", "/home/tower", timeoutMs = 500L)
+        assertTrue(res.timedOut)
+        assertEquals(124, res.exitCode)
+
+        val errRes = runtime.executeCommand("echo oops >&2; exit 7", "/home/tower")
+        assertEquals(7, errRes.exitCode)
+        assertTrue(errRes.stderr.contains("oops"))
+    }
+
+    @Test
+    fun `terminal tracks sessions, cd, PowerShell aliases, and autocomplete`() {
+        val s1 = terminal.createSession("Work", "/home/tower")
+        val cdRes = terminal.execute(s1.id, "Set-Location docs")
+        assertEquals(0, cdRes.exitCode)
+        assertEquals("/home/tower/docs", cdRes.cwd)
+
+        val pwdRes = terminal.execute(s1.id, "Get-Location")
+        assertEquals("/home/tower/docs", pwdRes.stdout.trim())
+
+        val badCd = terminal.execute(s1.id, "cd /nonexistent_dir_xyz")
+        assertEquals(1, badCd.exitCode)
+        assertFalse(badCd.stderr.isBlank())
+
+        val completions = terminal.suggestCompletions(s1.id, "cat ")
+        assertTrue(completions.isEmpty()) // inside docs (empty)
+
+        terminal.execute(s1.id, "cd /home/tower")
+        val rootCompletions = terminal.suggestCompletions(s1.id, "cat no")
+        assertTrue(rootCompletions.contains("notes.md"))
+    }
+}

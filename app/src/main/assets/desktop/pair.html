@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080d18">
+  <title>MOBILE TOWER · Pair Device</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", sans-serif;
+      color: #f3f7ff;
+      background:
+        radial-gradient(circle at 18% 22%, rgba(71, 130, 218, 0.36), transparent 44%),
+        radial-gradient(circle at 82% 76%, rgba(114, 83, 189, 0.32), transparent 42%),
+        linear-gradient(145deg, #080d18, #0f1b2e 55%, #16182c);
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      padding: 32px;
+      border-radius: 26px;
+      background: rgba(18, 27, 45, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      backdrop-filter: blur(28px) saturate(160%);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.55);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      color: #7cd4ff;
+    }
+    .logo {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, rgba(112, 217, 255, 0.24), rgba(98, 181, 255, 0.08));
+      border: 1px solid rgba(124, 212, 255, 0.45);
+    }
+    h1 {
+      margin: 22px 0 10px;
+      font-size: 28px;
+      letter-spacing: -0.03em;
+    }
+    p {
+      margin: 0 0 22px;
+      color: #a9b8ce;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: #93a7c4;
+      margin-bottom: 8px;
+    }
+    input {
+      width: 100%;
+      padding: 15px 16px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(7, 12, 22, 0.72);
+      color: #fff;
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      text-align: center;
+      text-transform: uppercase;
+      outline: none;
+    }
+    input:focus {
+      border-color: #62b5ff;
+      box-shadow: 0 0 0 3px rgba(98, 181, 255, 0.22);
+    }
+    button {
+      width: 100%;
+      margin-top: 14px;
+      padding: 14px 18px;
+      border: 0;
+      border-radius: 14px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      color: #061322;
+      background: linear-gradient(135deg, #87e0ff, #5bb5ff);
+      transition: transform 0.14s ease, opacity 0.14s ease;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .msg {
+      margin-top: 14px;
+      min-height: 20px;
+      font-size: 13px;
+      color: #ff8e8e;
+      text-align: center;
+    }
+    .foot {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 11px;
+      color: #7d90aa;
+      text-align: center;
+      letter-spacing: 0.08em;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="logo">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#7cd4ff" stroke-width="2">
+          <path d="M12 2L17 7V21H7V7L12 2Z"/><path d="M12 7V17"/>
+        </svg>
+      </div>
+      <span>MOBILE TOWER</span>
+    </div>
+    <h1>Pair this display</h1>
+    <p>Enter the 8-character session pairing code shown in the Mobile Tower app on your Android phone.</p>
+    <form id="pair-form">
+      <label for="code-input">SESSION PAIRING CODE</label>
+      <input id="code-input" maxlength="8" autocomplete="off" spellcheck="false" placeholder="XXXXXXXX" required>
+      <button id="pair-btn" type="submit">Connect Desktop</button>
+    </form>
+    <div class="msg" id="pair-msg"></div>
+    <div class="foot">LOCAL WI-FI · AUTHENTICATED HOST SESSION</div>
+  </main>
+  <script>
+    const form = document.getElementById('pair-form');
+    const input = document.getElementById('code-input');
+    const btn = document.getElementById('pair-btn');
+    const msg = document.getElementById('pair-msg');
+    input.focus();
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = input.value.trim().toUpperCase();
+      if (!code) return;
+      btn.disabled = true;
+      msg.textContent = '';
+      try {
+        const res = await fetch('/api/auth/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.authenticated) {
+          msg.textContent = data.error || 'Invalid pairing code.';
+          btn.disabled = false;
+          return;
+        }
+        window.location.href = '/';
+      } catch (err) {
+        msg.textContent = 'Could not reach Mobile Tower host.';
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

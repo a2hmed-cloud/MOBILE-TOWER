@@ -1,25 +1,23 @@
 # MOBILE TOWER
 
-Turn an Android phone into a Linux-powered desktop host, then use a tablet browser as its display and input device.
+Turn an Android phone into a local desktop host, then connect from a tablet or computer browser to use a complete interactive desktop workspace.
 
-> **Current status:** Kotlin Android app with a local host prototype and an optional Alpine ARM64 root-filesystem installer. A working Linux execution runtime and desktop stream are still pending.
+## What is implemented
+- **Android Host App (Kotlin + Jetpack Compose):**
+  - Foreground service (`LocalHostService`) serving an authenticated HTTP/1.1 API and desktop shell on port `8765` over local Wi-Fi.
+  - Per-session 8-character pairing code with constant-time verification and `mt_session` token/cookie authentication on all `/api/*` endpoints.
+  - Alpine Linux ARM64 rootfs installer (`AlpineInstaller`) with `latest-releases.yaml` discovery, SHA-256 verification, and safe tar/symlink extraction.
+  - Real Linux execution engine (`LinuxRuntimeManager`) supporting PRoot (`libproot.so` + `libproot_loader.so` built from official `proot-me/proot` source in CI) when bundled, and real Android POSIX shell (`/system/bin/sh`) execution inside the private workspace when PRoot binaries are not bundled.
+  - Real Chromium browser host (`BrowserEngineManager`) backed by Android System WebView with multi-tab browsing, bookmarks, history, download manager (saving to `/home/tower/Downloads`), live frame streaming, and pointer/scroll/text input forwarding.
+- **Desktop Web Environment (`app/src/main/assets/desktop/`):**
+  - Translucent glass menu bar, magnetic bottom Dock, draggable & 8-edge resizable windows with traffic-light controls, Spotlight launcher (`Ctrl+K`), Control Center, Notification Center, and Dark/Light themes.
+  - **Files:** Real Linux filesystem manager with breadcrumbs, list/grid views, search, folder/file creation, rename, copy, move, delete, upload, and download.
+  - **Terminal:** PowerShell-inspired multi-session Linux terminal with command history, Tab autocomplete, syntax highlighting, working directory tracking, and process termination (`Ctrl+C`).
+  - **Browser:** Multi-tab Chromium WebView remote window with address bar, bookmarks, history, downloads, and input forwarding.
+  - **Notes & System Settings:** Real file editor and live runtime diagnostics (`/bin/sh -c "uname -m && echo MOBILE_TOWER_READY"` self-test).
 
-## Current Android app
-- Kotlin + Jetpack Compose.
-- User-started foreground host service.
-- Local status page on port 8765 with a temporary pairing code.
-- Downloads the official Alpine ARM64 minirootfs and checks its SHA-256 checksum before extraction.
-- GitHub Actions builds a debug APK artifact.
-
-## Important limits
-- Installing the Alpine filesystem does not itself execute Linux programs. A compatible Android PRoot runtime still needs to be integrated and tested.
-- The tablet page is currently a connection/status test, not a remote desktop.
-- The first pairing prototype uses plain HTTP and is intended only for a trusted private Wi-Fi network. Do not expose it to the public internet.
-- This is not Microsoft Windows. Wine/Box64 compatibility, if added later, will vary by application and device.
-
-## Next milestones
-1. Validate the latest Android build and rootfs installer.
-2. Integrate and test a compatible ARM64 PRoot runtime.
-3. Launch a minimal Linux shell.
-4. Add a lightweight desktop and browser remote-display transport.
-5. Evaluate optional Windows-app compatibility.
+## Important limits & honesty notes
+- **PRoot native binaries:** `libproot.so` and `libproot_loader.so` are compiled from upstream `proot-me/proot` and Samba `talloc` via `scripts/build-proot-arm64.sh` inside GitHub Actions (`.github/workflows/android-ci.yml`). If you compile locally without running the NDK script, the runtime runs in `ANDROID_SH` mode using `/system/bin/sh` and clearly reports that PRoot is not bundled.
+- **PowerShell:** The terminal is a **PowerShell-inspired Linux shell** with cmdlet-style aliases (`Get-ChildItem`, `Set-Location`, etc.) unless `pwsh` is explicitly installed in the Alpine rootfs.
+- **Network security:** Designed for a trusted local Wi-Fi network (LAN-only). Do not expose port `8765` directly to the public internet.
+- **Windows EXE compatibility:** Not implemented or claimed.

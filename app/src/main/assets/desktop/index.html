@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-wallpaper="dusk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1322">
+  <title>MOBILE TOWER Desktop</title>
+  <link rel="stylesheet" href="/desktop/styles.css">
+</head>
+<body>
+  <div class="wallpaper" id="wallpaper"></div>
+
+  <!-- Top Translucent Glass Menu Bar -->
+  <header class="menubar" id="menubar">
+    <div class="menubar-left">
+      <button class="mb-brand" id="mb-brand-btn" title="About Mobile Tower">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+          <path d="M12 2L17.5 7.5V21H6.5V7.5L12 2Z"/><path d="M12 7V17"/>
+        </svg>
+        <span class="brand-title">MOBILE TOWER</span>
+      </button>
+      <span class="mb-active-app" id="mb-active-app">Desktop</span>
+      <nav class="mb-menus hide-mobile" aria-label="Menu Bar">
+        <div class="mb-menu-wrap">
+          <button class="mb-item" data-menu="file">File</button>
+          <div class="mb-dropdown" id="menu-file">
+            <button data-action="new-terminal">New Terminal Tab</button>
+            <button data-action="new-folder">New Folder in Workspace</button>
+            <button data-action="open-files">Open Files</button>
+            <button data-action="open-browser">New Browser Tab</button>
+            <hr>
+            <button data-action="close-window">Close Active Window <kbd>Ctrl+W</kbd></button>
+          </div>
+        </div>
+        <div class="mb-menu-wrap">
+          <button class="mb-item" data-menu="view">View</button>
+          <div class="mb-dropdown" id="menu-view">
+            <button data-action="toggle-theme">Toggle Dark / Light</button>
+            <button data-action="wallpaper-dusk">Wallpaper: Blue Dusk</button>
+            <button data-action="wallpaper-aurora">Wallpaper: Aurora</button>
+            <button data-action="wallpaper-midnight">Wallpaper: Obsidian</button>
+            <button data-action="wallpaper-daylight">Wallpaper: Studio Light</button>
+          </div>
+        </div>
+        <div class="mb-menu-wrap">
+          <button class="mb-item" data-menu="window">Window</button>
+          <div class="mb-dropdown" id="menu-window">
+            <button data-action="minimize-all">Minimize All</button>
+            <button data-action="restore-all">Restore All</button>
+            <button data-action="tile-workspace">Cascade Windows</button>
+          </div>
+        </div>
+        <div class="mb-menu-wrap">
+          <button class="mb-item" data-menu="help">Help</button>
+          <div class="mb-dropdown" id="menu-help">
+            <button data-action="open-settings">Runtime Diagnostics</button>
+            <button data-action="open-about">About Mobile Tower</button>
+            <button data-action="disconnect">Disconnect Session</button>
+          </div>
+        </div>
+      </nav>
+    </div>
+
+    <div class="menubar-right">
+      <button class="mb-pill" id="mb-runtime-badge" title="Linux Runtime Status">
+        <span class="status-dot" id="mb-runtime-dot"></span>
+        <span class="hide-mobile" id="mb-runtime-text">Checking…</span>
+      </button>
+      <button class="mb-icon-btn" id="mb-spotlight-btn" title="Spotlight Search (Ctrl+K)" aria-label="Spotlight">🔍</button>
+      <button class="mb-icon-btn" id="mb-theme-btn" title="Toggle Dark/Light Appearance" aria-label="Appearance">🌓</button>
+      <button class="mb-icon-btn" id="mb-control-btn" title="Control Center" aria-label="Control Center">🎛️</button>
+      <button class="mb-icon-btn" id="mb-notif-btn" title="Notification Center" aria-label="Notifications">
+        🔔<span class="notif-badge" id="notif-badge" hidden>0</span>
+      </button>
+      <span class="mb-clock" id="mb-clock">--:--</span>
+    </div>
+  </header>
+
+  <!-- Desktop Canvas -->
+  <main class="desktop" id="desktop">
+    <div class="desktop-icons" id="desktop-icons">
+      <button class="desktop-icon" data-open="files">
+        <span class="glyph glyph-blue">📁</span>
+        <span>Files</span>
+      </button>
+      <button class="desktop-icon" data-open="terminal">
+        <span class="glyph glyph-dark">PS&gt;_</span>
+        <span>Terminal</span>
+      </button>
+      <button class="desktop-icon" data-open="browser">
+        <span class="glyph glyph-cyan">🌐</span>
+        <span>Browser</span>
+      </button>
+      <button class="desktop-icon" data-open="notes">
+        <span class="glyph glyph-amber">📝</span>
+        <span>Notes</span>
+      </button>
+      <button class="desktop-icon" data-open="settings">
+        <span class="glyph glyph-slate">⚙️</span>
+        <span>Settings</span>
+      </button>
+    </div>
+
+    <!-- Window Layer -->
+    <div class="window-layer" id="window-layer"></div>
+  </main>
+
+  <!-- Premium Bottom Glass Dock -->
+  <div class="dock-wrap" id="dock-wrap">
+    <nav class="dock" id="dock" aria-label="Application Dock">
+      <button class="dock-item" data-open="files" data-title="Files" aria-label="Files">
+        <span class="dock-icon glyph-blue">📁</span>
+        <span class="dock-dot"></span>
+      </button>
+      <button class="dock-item" data-open="terminal" data-title="Terminal" aria-label="Terminal">
+        <span class="dock-icon glyph-dark">PS&gt;_</span>
+        <span class="dock-dot"></span>
+      </button>
+      <button class="dock-item" data-open="browser" data-title="Browser" aria-label="Browser">
+        <span class="dock-icon glyph-cyan">🌐</span>
+        <span class="dock-dot"></span>
+      </button>
+      <button class="dock-item" data-open="notes" data-title="Notes" aria-label="Notes">
+        <span class="dock-icon glyph-amber">📝</span>
+        <span class="dock-dot"></span>
+      </button>
+      <div class="dock-sep"></div>
+      <button class="dock-item" data-open="settings" data-title="System Settings" aria-label="System Settings">
+        <span class="dock-icon glyph-slate">⚙️</span>
+        <span class="dock-dot"></span>
+      </button>
+      <button class="dock-item" data-open="about" data-title="About Tower" aria-label="About Mobile Tower">
+        <span class="dock-icon glyph-purple">🗼</span>
+        <span class="dock-dot"></span>
+      </button>
+      <div class="dock-minimized" id="dock-minimized"></div>
+    </nav>
+  </div>
+
+  <!-- Spotlight Launcher -->
+  <div class="overlay-backdrop" id="spotlight-backdrop" hidden>
+    <div class="spotlight" role="dialog" aria-label="Spotlight Search">
+      <div class="spotlight-bar">
+        <span class="spotlight-icon">🔍</span>
+        <input id="spotlight-input" placeholder="Search apps, Linux files, or run a command…" autocomplete="off" spellcheck="false">
+        <kbd>ESC</kbd>
+      </div>
+      <div class="spotlight-results" id="spotlight-results"></div>
+    </div>
+  </div>
+
+  <!-- Control Center -->
+  <aside class="popover control-center" id="control-center" hidden>
+    <div class="cc-head">
+      <strong>Control Center</strong>
+      <span class="cc-sub" id="cc-host-name">Android Phone Host</span>
+    </div>
+    <div class="cc-grid">
+      <div class="cc-tile">
+        <span class="cc-label">HOST LINK</span>
+        <strong id="cc-host-addr">Connected</strong>
+      </div>
+      <div class="cc-tile">
+        <span class="cc-label">LINUX RUNTIME</span>
+        <strong id="cc-runtime-mode">Checking…</strong>
+      </div>
+      <div class="cc-tile">
+        <span class="cc-label">MEMORY FREE</span>
+        <strong id="cc-mem">—</strong>
+      </div>
+      <div class="cc-tile">
+        <span class="cc-label">STORAGE FREE</span>
+        <strong id="cc-storage">—</strong>
+      </div>
+    </div>
+    <div class="cc-section">
+      <div class="cc-row">
+        <span>Appearance</span>
+        <div class="segmented">
+          <button id="cc-theme-dark" data-set-theme="dark">Dark</button>
+          <button id="cc-theme-light" data-set-theme="light">Light</button>
+        </div>
+      </div>
+      <div class="cc-row">
+        <span>Wallpaper</span>
+        <div class="swatches">
+          <button class="swatch s-dusk" data-set-wall="dusk" title="Blue Dusk"></button>
+          <button class="swatch s-aurora" data-set-wall="aurora" title="Aurora"></button>
+          <button class="swatch s-midnight" data-set-wall="midnight" title="Obsidian"></button>
+          <button class="swatch s-daylight" data-set-wall="daylight" title="Studio Light"></button>
+        </div>
+      </div>
+    </div>
+    <div class="cc-actions">
+      <button class="btn-secondary" id="cc-selftest-btn">Run Linux Self-Test</button>
+      <button class="btn-primary" id="cc-settings-btn">Open Settings</button>
+    </div>
+  </aside>
+
+  <!-- Notification Center -->
+  <aside class="notif-drawer" id="notification-center" hidden>
+    <div class="notif-head">
+      <strong>Notifications</strong>
+      <button class="btn-ghost" id="notif-clear-btn">Clear All</button>
+    </div>
+    <div class="notif-list" id="notif-list"></div>
+  </aside>
+
+  <!-- Context Menu -->
+  <div class="context-menu" id="context-menu" hidden></div>
+
+  <!-- Generic Prompt Modal -->
+  <div class="overlay-backdrop" id="prompt-backdrop" hidden>
+    <div class="prompt-modal" role="dialog">
+      <h3 id="prompt-title">Input</h3>
+      <p id="prompt-desc"></p>
+      <input id="prompt-input" autocomplete="off">
+      <div class="prompt-actions">
+        <button class="btn-secondary" id="prompt-cancel">Cancel</button>
+        <button class="btn-primary" id="prompt-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="/desktop/wm.js"></script>
+  <script src="/desktop/files.js"></script>
+  <script src="/desktop/terminal.js"></script>
+  <script src="/desktop/browser.js"></script>
+  <script src="/desktop/apps.js"></script>
+</body>
+</html>

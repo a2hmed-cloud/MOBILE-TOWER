@@ -1,41 +1,65 @@
 package com.mobiletower
 
+import android.app.ActivityManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import androidx.compose.runtime.mutableStateOf
+import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.SecureRandom
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 object HostState {
     val running = mutableStateOf(false)
     val address = mutableStateOf("Not running")
+    val localAddress = mutableStateOf("Not running")
     val pairingCode = mutableStateOf("--------")
     val message = mutableStateOf("Host is stopped")
     val linuxInstalled = mutableStateOf(false)
     val installingLinux = mutableStateOf(false)
+    val prootBundled = mutableStateOf(false)
+    val runtimeModeLabel = mutableStateOf("Checking…")
+    val selfTestOutput = mutableStateOf("")
+    val selfTestPassed = mutableStateOf<Boolean?>(null)
 }
 
 class LocalHostService : Service() {
     private var serverSocket: ServerSocket? = null
+    private var clientPool: ExecutorService? = null
     @Volatile private var serving = false
+    @Volatile private var startedAt = 0L
     private val port = 8765
+
+    private val authManager = SessionAuthManager()
+    private lateinit var runtimeManager: LinuxRuntimeManager
+    private lateinit var filesystemHandler: FilesystemApiHandler
+    private lateinit var terminalManager: TerminalProcessManager
 
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "MOBILE TOWER host", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Mobile Tower Host", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
+        AlpineInstaller.ensureWorkspaceDirs(this)
+        BrowserEngineManager.init(this)
+        runtimeManager = LinuxRuntimeManager.fromContext(this)
+        filesystemHandler = FilesystemApiHandler(AlpineInstaller.rootfsDir(this))
+        terminalManager = TerminalProcessManager(runtimeManager, AlpineInstaller.rootfsDir(this))
+        refreshHostRuntimeState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -44,25 +68,34 @@ class LocalHostService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         } else if (!serving) {
-            startForeground(NOTIFICATION_ID, makeNotification("Starting local host…"))
-            val code = newPairingCode()
+            startForeground(NOTIFICATION_ID, makeNotification("Starting Mobile Tower desktop host…"))
+            val code = authManager.rotatePairingCode()
+            startedAt = System.currentTimeMillis()
             HostState.pairingCode.value = code
-            HostState.message.value = "Starting local status server"
+            HostState.message.value = "Starting authenticated local desktop host"
+            NotificationBus.post("Host Starting", "Local host listening on port $port")
+
+            clientPool = Executors.newFixedThreadPool(16)
             thread(name = "mobile-tower-host") {
                 try {
-                    val socket = ServerSocket(port, 12, InetAddress.getByName("0.0.0.0"))
+                    val socket = ServerSocket(port, 32, InetAddress.getByName("0.0.0.0"))
                     serverSocket = socket
                     serving = true
                     HostState.running.value = true
                     val ip = findLanAddress()
-                    HostState.address.value = if (ip == null) "IP unavailable" else "http://$ip:$port"
-                    HostState.message.value = "Host online. Use the pairing code on the tablet."
+                    HostState.address.value = if (ip == null) "http://127.0.0.1:$port" else "http://$ip:$port"
+                    HostState.localAddress.value = "http://127.0.0.1:$port"
+                    HostState.message.value = "Host online. Connect from tablet browser with the pairing code."
+                    refreshHostRuntimeState()
+                    NotificationBus.post("Host Online", "Ready at ${HostState.address.value}")
+
                     getSystemService(NotificationManager::class.java).notify(
-                        NOTIFICATION_ID, makeNotification("Local host active on port $port")
+                        NOTIFICATION_ID, makeNotification("Active on ${HostState.address.value}")
                     )
+
                     while (serving) {
                         val client = try { socket.accept() } catch (_: Exception) { break }
-                        thread(name = "mobile-tower-client") { handleClient(client, code) }
+                        clientPool?.execute { handleClient(client) }
                     }
                 } catch (e: Exception) {
                     HostState.message.value = "Host failed: ${e.message ?: "port unavailable"}"
@@ -75,97 +108,453 @@ class LocalHostService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun handleClient(client: Socket, code: String) {
+    private fun refreshHostRuntimeState() {
+        val st = runtimeManager.status()
+        HostState.linuxInstalled.value = st.alpineInstalled
+        HostState.prootBundled.value = st.prootBundled
+        HostState.runtimeModeLabel.value = st.mode.label
+    }
+
+    private fun handleClient(client: Socket) {
         client.use { socket ->
+            val out = socket.getOutputStream()
             try {
-                socket.soTimeout = 4000
-                val reader = socket.getInputStream().bufferedReader()
-                val request = reader.readLine() ?: return
-                while (reader.readLine()?.isNotEmpty() == true) { }
-                val path = request.split(" ").getOrNull(1) ?: "/"
-                val supplied = path.substringAfter("code=", "").substringBefore("&")
-                val accepted = supplied == code
-                val page = if (accepted) {
-                    """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#111827"><title>MOBILE TOWER Desktop</title>
-<style>
-:root{color-scheme:dark;--glass:rgba(20,27,43,.68);--line:rgba(255,255,255,.16);--text:#f7f8fc;--muted:#b9c2d4}
-*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--text)}
-body{background:#18233a;background-image:radial-gradient(ellipse at 18% 20%,#4776a6 0,transparent 42%),radial-gradient(ellipse at 85% 78%,#634f83 0,transparent 40%),linear-gradient(135deg,#142238,#263d58 55%,#302c4b)}
-button{font:inherit;color:inherit;border:0;cursor:pointer}
-.menu{height:34px;position:absolute;z-index:20;top:0;left:0;right:0;display:flex;align-items:center;gap:19px;padding:0 17px;background:rgba(10,15,26,.34);backdrop-filter:blur(24px);border-bottom:1px solid #ffffff17;font-size:12px}
-.apple{font-size:17px;font-weight:700}.menu strong{font-weight:700}.menuright{margin-left:auto;display:flex;gap:15px;color:#f4f6fb}
-.desktop{position:absolute;inset:34px 0 0;padding:26px;display:flex;flex-direction:column;align-items:flex-end;gap:18px}
-.desktop-icon{width:82px;text-align:center;text-shadow:0 1px 5px #0008;font-size:12px;cursor:pointer}
-.desktop-icon .glyph{display:grid;place-items:center;margin:0 auto 7px;width:48px;height:48px;border-radius:13px;background:#ffffff25;border:1px solid #ffffff45;backdrop-filter:blur(12px);font-size:25px}
-.welcome{position:absolute;left:7%;top:25%;max-width:460px;text-shadow:0 2px 18px #101b2b88}
-.welcome .tag{font-size:11px;letter-spacing:3px;color:#e0e9f7;font-weight:700}.welcome h1{font-size:clamp(34px,5vw,62px);line-height:1.02;letter-spacing:-2px;margin:13px 0}.welcome p{color:#e2e9f4;line-height:1.6;max-width:390px}
-.pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #ffffff38;border-radius:99px;background:#ffffff19;font-size:11px;backdrop-filter:blur(12px)}
-.dot{width:7px;height:7px;border-radius:50%;background:#f2bd68}.dot.good{background:#7ee0ae}
-.dock-wrap{position:absolute;bottom:15px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 20px)}
-.dock{display:flex;align-items:flex-end;gap:9px;padding:9px 12px;border-radius:20px;border:1px solid #ffffff4a;background:rgba(235,241,251,.2);backdrop-filter:blur(28px) saturate(150%);box-shadow:0 12px 40px #07101d55}
-.dock button{width:48px;height:48px;border-radius:13px;background:linear-gradient(145deg,#ffffff55,#ffffff18);border:1px solid #ffffff50;font-size:24px;transition:transform .16s}
-.dock button:hover{transform:translateY(-8px) scale(1.08)}.dock button:active{transform:scale(.94)}
-.window{display:none;position:absolute;z-index:10;left:50%;top:50%;transform:translate(-50%,-50%);width:min(720px,calc(100vw - 28px));height:min(470px,calc(100vh - 115px));border:1px solid #ffffff55;border-radius:14px;overflow:hidden;background:rgba(18,24,37,.88);backdrop-filter:blur(28px);box-shadow:0 24px 80px #0007}
-.window.open{display:flex;flex-direction:column}.titlebar{height:43px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#ffffff0d;border-bottom:1px solid #ffffff19;cursor:grab;touch-action:none}
-.traffic{display:flex;gap:7px}.traffic i{width:11px;height:11px;border-radius:50%;background:#ff625b}.traffic i:nth-child(2){background:#ffbd44}.traffic i:nth-child(3){background:#36c96b}
-.wintitle{margin-left:8px;font-size:12px;color:#e4e9f2}.close{margin-left:auto;background:transparent;font-size:19px;color:#bfc9d9}
-.content{padding:22px;overflow:auto;flex:1}.content h2{margin:0 0 8px;font-size:23px}.muted{color:var(--muted);line-height:1.55}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:20px}.card{padding:16px;border:1px solid var(--line);border-radius:12px;background:#ffffff0b}.card b{display:block;margin-bottom:7px}.action{padding:9px 13px;border-radius:9px;background:#dce8fb;color:#172236;font-weight:700;margin-top:12px}
-.terminal{font:13px ui-monospace,monospace;color:#a9edc5;background:#080d14;padding:16px;border-radius:10px;min-height:190px;white-space:pre-wrap}
-.finder{display:grid;grid-template-columns:145px 1fr;min-height:250px;border:1px solid var(--line);border-radius:10px;overflow:hidden}.side{padding:14px;background:#ffffff0a;color:#c5cede}.files{padding:18px}.file{padding:12px;border-bottom:1px solid #ffffff14}
-.control{display:none;position:absolute;z-index:30;right:13px;top:42px;width:240px;padding:17px;border-radius:16px;border:1px solid var(--line);background:rgba(18,24,37,.9);backdrop-filter:blur(28px);box-shadow:0 15px 45px #0006}.control.show{display:block}
-@media(max-width:600px){.menu{gap:10px;padding:0 10px}.menu .hide-mobile{display:none}.desktop{padding:14px}.welcome{left:7%;top:27%;right:22%}.welcome h1{font-size:37px}.dock{gap:6px;padding:8px}.dock button{width:42px;height:42px;font-size:21px}.window{height:min(440px,calc(100vh - 105px))}.finder{grid-template-columns:105px 1fr}}
-</style></head>
-<body>
-<div class="menu"><span class="apple">●</span><strong>MOBILE TOWER</strong><span class="hide-mobile">Desktop</span><span class="hide-mobile">File</span><span class="hide-mobile">Edit</span><span class="hide-mobile">View</span><span class="menuright"><span id="runtime">Linux runtime: pending</span><span id="clock">--:--</span><button id="controlBtn" aria-label="Control Center">◉</button></span></div>
-<div class="desktop">
-<div class="desktop-icon" data-open="finder"><span class="glyph">📁</span>Files</div>
-<div class="desktop-icon" data-open="about"><span class="glyph">💻</span>About Tower</div>
-</div>
-<section class="welcome"><div class="tag">PHONE-POWERED COMPUTING</div><h1>Your space.<br>Beyond mobile.</h1><p>A desktop-style workspace streamed from your Android phone. Open an app from the Dock to explore the interface.</p><span class="pill"><i class="dot good"></i> PHONE HOST CONNECTED</span><span class="pill"><i class="dot"></i> LINUX ENGINE NOT READY</span></section>
-<div class="dock-wrap"><nav class="dock" aria-label="Dock">
-<button data-open="finder" title="Finder">📁</button><button data-open="terminal" title="Terminal">⌘</button><button data-open="browser" title="Browser">🌐</button><button data-open="notes" title="Notes">📝</button><button data-open="settings" title="Settings">⚙️</button>
-</nav></div>
-<div class="window" id="finder"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">Finder</span><button class="close">×</button></div><div class="content"><h2>Finder</h2><p class="muted">Your MOBILE TOWER files will appear here when the Linux runtime is connected.</p><div class="finder"><div class="side">Favorites<br><br>Recents<br><br>Applications<br><br>Downloads</div><div class="files"><div class="file">📁 Applications</div><div class="file">📁 Documents</div><div class="file">📁 Downloads</div><div class="file">📁 Home</div></div></div></div></div>
-<div class="window" id="terminal"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">Terminal</span><button class="close">×</button></div><div class="content"><h2>Terminal</h2><p class="muted">Terminal preview — commands are disabled until the PRoot runtime is integrated and tested.</p><div class="terminal">MOBILE TOWER · ARM64\n\n$ linux-runtime status\nError: compatible Linux runtime is not installed.\n\nNext milestone: launch Alpine /bin/sh safely.</div></div></div>
-<div class="window" id="browser"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">Browser</span><button class="close">×</button></div><div class="content"><h2>Web Browser</h2><p class="muted">A browser app slot for the desktop environment. A full browser engine will be added as a separate component.</p></div></div>
-<div class="window" id="notes"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">Notes</span><button class="close">×</button></div><div class="content"><h2>Welcome to MOBILE TOWER</h2><p class="muted">A phone-powered desktop workspace. Your notes app preview is ready for the next integration step.</p></div></div>
-<div class="window" id="settings"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">System Settings</span><button class="close">×</button></div><div class="content"><h2>System Settings</h2><div class="cards"><div class="card"><b>Display</b><span class="muted">Glass desktop · Adaptive layout</span></div><div class="card"><b>Connection</b><span class="muted">Local phone host · Pairing required</span></div><div class="card"><b>System</b><span class="muted">Alpine ARM64 base · Runtime pending</span></div></div></div></div>
-<div class="window" id="about"><div class="titlebar"><span class="traffic"><i></i><i></i><i></i></span><span class="wintitle">About MOBILE TOWER</span><button class="close">×</button></div><div class="content"><h2>MOBILE TOWER</h2><p class="muted">A desktop-style environment powered by your Android phone. This release contains the connected desktop shell preview; it is not a full macOS or Windows system.</p><div class="cards"><div class="card"><b>Host</b>Connected</div><div class="card"><b>Linux</b>Runtime pending</div><div class="card"><b>Remote display</b>Browser shell preview</div></div></div></div>
-<div class="control" id="control"><b>Control Center</b><p class="muted">MOBILE TOWER · Local session</p><div class="card">Connection<br><b>Phone host connected</b></div><div class="card" style="margin-top:9px">Desktop appearance<br><b>Glass · Blue dusk</b></div></div>
-<script>
-(function(){
-function openApp(id){var w=document.getElementById(id);if(!w)return;document.querySelectorAll('.window').forEach(function(x){x.classList.remove('open')});w.classList.add('open')}
-document.querySelectorAll('[data-open]').forEach(function(b){b.addEventListener('click',function(){openApp(b.getAttribute('data-open'))})});
-document.querySelectorAll('.close').forEach(function(b){b.addEventListener('click',function(){b.closest('.window').classList.remove('open')})});
-var cb=document.getElementById('controlBtn');cb.addEventListener('click',function(){document.getElementById('control').classList.toggle('show')});
-function tick(){var d=new Date();document.getElementById('clock').textContent=d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}tick();setInterval(tick,30000);
-document.querySelectorAll('.titlebar').forEach(function(bar){var win=bar.parentElement,drag=false,sx=0,sy=0,ox=0,oy=0;bar.addEventListener('pointerdown',function(e){if(e.target.classList.contains('close'))return;drag=true;var r=win.getBoundingClientRect();sx=e.clientX;sy=e.clientY;ox=r.left;oy=r.top;win.style.transform='none';win.style.left=r.left+'px';win.style.top=r.top+'px';bar.setPointerCapture(e.pointerId)});bar.addEventListener('pointermove',function(e){if(!drag)return;win.style.left=Math.max(0,Math.min(innerWidth-win.offsetWidth,ox+e.clientX-sx))+'px';win.style.top=Math.max(34,Math.min(innerHeight-win.offsetHeight-8,oy+e.clientY-sy))+'px'});bar.addEventListener('pointerup',function(){drag=false})});
-})();
-</script></body></html>"""
-                } else {
-                    """<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MOBILE TOWER</title><body style="background:#111827;color:#fff;font:16px system-ui;padding:32px"><h2>MOBILE TOWER</h2><p>Pairing code required. Open the address with ?code=YOUR_CODE</p></body></html>"""
+                socket.soTimeout = 15_000
+                val req = HttpProtocol.readRequest(socket.getInputStream()) ?: return
+
+                // Public pairing / static login routes
+                if (req.path == "/api/auth/pair" && req.method == "POST") {
+                    val body = req.jsonBody()
+                    val code = body.optString("code")
+                    if (authManager.verifyPairingCode(code)) {
+                        val token = authManager.issueSessionToken()
+                        NotificationBus.post("Tablet Paired", "Authenticated desktop session opened")
+                        val resp = JSONObject().put("authenticated", true).put("token", token)
+                        HttpProtocol.sendJson(
+                            out, "200 OK", resp,
+                            mapOf("Set-Cookie" to "mt_session=$token; Path=/; HttpOnly; SameSite=Lax")
+                        )
+                    } else {
+                        HttpProtocol.sendError(out, "401 Unauthorized", "Invalid pairing code")
+                    }
+                    return
                 }
-                val bytes = page.toByteArray(Charsets.UTF_8)
-                val status = if (accepted) "200 OK" else "401 Unauthorized"
-                val output = socket.getOutputStream()
-                output.write("HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n".toByteArray(Charsets.UTF_8))
-                output.write(bytes)
-                output.flush()
-            } catch (_: Exception) { }
+
+                if (req.path == "/api/auth/status" && req.method == "GET") {
+                    val token = authManager.extractTokenFromRequest(req.headers)
+                    HttpProtocol.sendJson(
+                        out, "200 OK",
+                        JSONObject().put("authenticated", authManager.isValidToken(token))
+                    )
+                    return
+                }
+
+                // Static desktop entry & assets
+                if (req.path == "/" || req.path == "/index.html") {
+                    val codeParam = req.queryParams["code"]
+                    val cookieToken = authManager.extractTokenFromRequest(req.headers)
+                    var extraHeaders = emptyMap<String, String>()
+                    var authed = authManager.isValidToken(cookieToken)
+
+                    if (!authed && authManager.verifyPairingCode(codeParam)) {
+                        val newToken = authManager.issueSessionToken()
+                        authed = true
+                        NotificationBus.post("Session Connected", "Connected via pairing link")
+                        extraHeaders = mapOf("Set-Cookie" to "mt_session=$newToken; Path=/; HttpOnly; SameSite=Lax")
+                    }
+
+                    if (authed) {
+                        val html = loadAssetBytes("desktop/index.html")
+                        HttpProtocol.sendBytes(out, "200 OK", "text/html; charset=utf-8", html, extraHeaders)
+                    } else {
+                        val pairHtml = loadAssetBytes("desktop/pair.html")
+                        val status = if (!codeParam.isNullOrBlank()) "401 Unauthorized" else "200 OK"
+                        HttpProtocol.sendBytes(out, status, "text/html; charset=utf-8", pairHtml)
+                    }
+                    return
+                }
+
+                if (req.path.startsWith("/desktop/")) {
+                    val rel = req.path.removePrefix("/desktop/")
+                    if (rel.contains("..") || rel.contains('\\')) {
+                        HttpProtocol.sendError(out, "403 Forbidden", "Invalid asset path")
+                        return
+                    }
+                    val bytes = try { loadAssetBytes("desktop/$rel") } catch (_: Exception) { null }
+                    if (bytes == null) {
+                        HttpProtocol.sendError(out, "404 Not Found", "Asset not found")
+                    } else {
+                        HttpProtocol.sendBytes(out, "200 OK", mimeForAsset(rel), bytes)
+                    }
+                    return
+                }
+
+                // Everything under /api/* requires valid authenticated session
+                val token = authManager.extractTokenFromRequest(req.headers)
+                if (!authManager.isValidToken(token)) {
+                    HttpProtocol.sendError(out, "401 Unauthorized", "Pairing authentication required")
+                    return
+                }
+
+                routeAuthenticatedApi(req, token!!, out)
+            } catch (e: FilesystemSecurityException) {
+                try { HttpProtocol.sendError(out, "403 Forbidden", e.message ?: "Access denied") } catch (_: Exception) {}
+            } catch (e: FileNotFoundApiException) {
+                try { HttpProtocol.sendError(out, "404 Not Found", e.message ?: "Not found") } catch (_: Exception) {}
+            } catch (e: IllegalArgumentException) {
+                try { HttpProtocol.sendError(out, "400 Bad Request", e.message ?: "Bad request") } catch (_: Exception) {}
+            } catch (e: IllegalStateException) {
+                try { HttpProtocol.sendError(out, "409 Conflict", e.message ?: "Conflict") } catch (_: Exception) {}
+            } catch (e: Exception) {
+                try { HttpProtocol.sendError(out, "500 Internal Server Error", e.message ?: "Server error") } catch (_: Exception) {}
+            }
         }
+    }
+
+    private fun routeAuthenticatedApi(req: HttpRequest, token: String, out: java.io.OutputStream) {
+        when {
+            req.path == "/api/auth/logout" && req.method == "POST" -> {
+                authManager.revokeToken(token)
+                HttpProtocol.sendJson(
+                    out, "200 OK", JSONObject().put("authenticated", false),
+                    mapOf("Set-Cookie" to "mt_session=; Path=/; Max-Age=0; HttpOnly")
+                )
+            }
+
+            req.path == "/api/system/status" && req.method == "GET" -> {
+                refreshHostRuntimeState()
+                val rt = runtimeManager.status()
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(memInfo)
+                val rootDir = AlpineInstaller.rootfsDir(this)
+
+                val json = JSONObject()
+                    .put("hostName", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    .put("androidVersion", "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+                    .put("address", HostState.address.value)
+                    .put("uptimeMs", System.currentTimeMillis() - startedAt)
+                    .put("memoryTotalBytes", memInfo.totalMem)
+                    .put("memoryAvailBytes", memInfo.availMem)
+                    .put("storageTotalBytes", rootDir.totalSpace)
+                    .put("storageFreeBytes", rootDir.usableSpace)
+                    .put("installingLinux", HostState.installingLinux.value)
+                    .put("installStatusMessage", HostState.message.value)
+                    .put("notifications", NotificationBus.listJson())
+                    .put(
+                        "runtime",
+                        JSONObject()
+                            .put("mode", rt.mode.id)
+                            .put("modeLabel", rt.mode.label)
+                            .put("prootBundled", rt.prootBundled)
+                            .put("prootLoaderBundled", rt.prootLoaderBundled)
+                            .put("alpineInstalled", rt.alpineInstalled)
+                            .put("alpineVersion", rt.alpineVersion ?: JSONObject.NULL)
+                            .put("powerShellInstalled", rt.powerShellInstalled)
+                            .put("shellPath", rt.shellPath)
+                            .put("abis", JSONArray(rt.deviceAbis))
+                            .put("details", rt.details)
+                    )
+                HttpProtocol.sendJson(out, "200 OK", json)
+            }
+
+            req.path == "/api/notifications/clear" && req.method == "POST" -> {
+                NotificationBus.clear()
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("cleared", true))
+            }
+
+            req.path == "/api/runtime/selftest" && req.method == "POST" -> {
+                val res = runtimeManager.runSelfTest()
+                HostState.selfTestPassed.value = res.passed
+                HostState.selfTestOutput.value = res.stdout.ifBlank { res.stderr }
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    JSONObject()
+                        .put("command", res.command)
+                        .put("passed", res.passed)
+                        .put("exitCode", res.exitCode)
+                        .put("stdout", res.stdout)
+                        .put("stderr", res.stderr)
+                        .put("durationMs", res.durationMs)
+                        .put("mode", res.mode.id)
+                        .put("modeLabel", res.mode.label)
+                        .put("note", res.note)
+                )
+            }
+
+            req.path == "/api/runtime/install-alpine" && req.method == "POST" -> {
+                if (!HostState.installingLinux.value && !AlpineInstaller.isInstalled(this)) {
+                    HostState.installingLinux.value = true
+                    thread(name = "alpine-installer") {
+                        try {
+                            AlpineInstaller.install(this) { status ->
+                                HostState.message.value = status
+                            }
+                            refreshHostRuntimeState()
+                            HostState.installingLinux.value = false
+                            NotificationBus.post("Alpine Installed", "Alpine ARM64 rootfs extracted and verified")
+                        } catch (e: Exception) {
+                            HostState.installingLinux.value = false
+                            HostState.message.value = "Linux install failed: ${e.message}"
+                            NotificationBus.post("Alpine Install Failed", e.message ?: "unknown error")
+                        }
+                    }
+                }
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    JSONObject()
+                        .put("installing", HostState.installingLinux.value)
+                        .put("installed", AlpineInstaller.isInstalled(this))
+                        .put("message", HostState.message.value)
+                )
+            }
+
+            // Filesystem API
+            req.path == "/api/files/list" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: "/home/tower"
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.listDirectory(path))
+            }
+
+            req.path == "/api/files/search" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: "/"
+                val q = req.queryParams["q"] ?: ""
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.search(path, q))
+            }
+
+            req.path == "/api/files/read" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.readTextPreview(path))
+            }
+
+            req.path == "/api/files/download" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
+                val file = filesystemHandler.resolveDownloadFile(path)
+                HttpProtocol.sendFileDownload(out, file)
+            }
+
+            req.path == "/api/files/mkdir" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.createDirectory(body.getString("path")))
+            }
+
+            req.path == "/api/files/touch" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    filesystemHandler.createFile(body.getString("path"), body.optString("content", ""))
+                )
+            }
+
+            req.path == "/api/files/write" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    filesystemHandler.writeFile(body.getString("path"), body.optString("content", ""))
+                )
+            }
+
+            req.path == "/api/files/rename" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    filesystemHandler.renameEntry(body.getString("path"), body.getString("newName"))
+                )
+            }
+
+            req.path == "/api/files/copy" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    filesystemHandler.copyEntry(body.getString("source"), body.getString("destination"))
+                )
+            }
+
+            req.path == "/api/files/move" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    filesystemHandler.moveEntry(body.getString("source"), body.getString("destination"))
+                )
+            }
+
+            req.path == "/api/files/delete" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.deleteEntry(body.getString("path")))
+            }
+
+            req.path == "/api/files/upload" && req.method == "POST" -> {
+                val dir = req.queryParams["path"] ?: "/home/tower/Downloads"
+                val filename = req.queryParams["filename"] ?: "upload.bin"
+                val saved = filesystemHandler.saveUpload(dir, filename, req.body)
+                NotificationBus.post("File Uploaded", "$filename saved to $dir")
+                HttpProtocol.sendJson(out, "200 OK", saved)
+            }
+
+            // Terminal API
+            req.path == "/api/terminal/sessions" && req.method == "GET" -> {
+                val arr = JSONArray()
+                terminalManager.listSessions().forEach { s ->
+                    arr.put(
+                        JSONObject()
+                            .put("id", s.id)
+                            .put("title", s.title)
+                            .put("cwd", s.cwd)
+                            .put("running", s.activeProcess != null)
+                            .put("history", JSONArray(s.history))
+                    )
+                }
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("sessions", arr))
+            }
+
+            req.path == "/api/terminal/sessions" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val op = body.optString("action", "create")
+                if (op == "close") {
+                    val closed = terminalManager.closeSession(body.getString("sessionId"))
+                    HttpProtocol.sendJson(out, "200 OK", JSONObject().put("closed", closed))
+                } else {
+                    val s = terminalManager.createSession(
+                        title = body.optString("title"),
+                        initialCwd = body.optString("cwd", "/home/tower")
+                    )
+                    HttpProtocol.sendJson(
+                        out, "200 OK",
+                        JSONObject().put("id", s.id).put("title", s.title).put("cwd", s.cwd)
+                    )
+                }
+            }
+
+            req.path == "/api/terminal/exec" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val sessionId = body.optString("sessionId")
+                val command = body.optString("command")
+                val timeoutMs = body.optLong("timeoutMs", 20_000L)
+                val res = terminalManager.execute(sessionId, command, timeoutMs)
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    JSONObject()
+                        .put("sessionId", res.sessionId)
+                        .put("cwd", res.cwd)
+                        .put("command", res.command)
+                        .put("translatedCommand", res.translatedCommand)
+                        .put("exitCode", res.exitCode)
+                        .put("stdout", res.stdout)
+                        .put("stderr", res.stderr)
+                        .put("timedOut", res.timedOut)
+                        .put("cancelled", res.cancelled)
+                        .put("durationMs", res.durationMs)
+                        .put("mode", res.mode.id)
+                )
+            }
+
+            req.path == "/api/terminal/terminate" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val ok = terminalManager.terminateRunningCommand(body.getString("sessionId"))
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("terminated", ok))
+            }
+
+            req.path == "/api/terminal/complete" && req.method == "GET" -> {
+                val sessionId = req.queryParams["sessionId"]
+                val prefix = req.queryParams["prefix"] ?: ""
+                val list = terminalManager.suggestCompletions(sessionId, prefix)
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("suggestions", JSONArray(list)))
+            }
+
+            // Browser (Android Chromium WebView) API
+            req.path == "/api/browser/state" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", BrowserEngineManager.getStateJson())
+            }
+
+            req.path == "/api/browser/frame" && req.method == "GET" -> {
+                val tabId = req.queryParams["tabId"]
+                val jpeg = BrowserEngineManager.captureFrameJpeg(tabId)
+                if (jpeg == null) {
+                    HttpProtocol.sendError(out, "503 Service Unavailable", "Browser frame unavailable")
+                } else {
+                    HttpProtocol.sendBytes(out, "200 OK", "image/jpeg", jpeg)
+                }
+            }
+
+            req.path == "/api/browser/tab" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val op = body.optString("action", "create")
+                val state = when (op) {
+                    "create" -> BrowserEngineManager.createTab(body.optString("url").takeIf { it.isNotBlank() })
+                    "select" -> BrowserEngineManager.selectTab(body.getString("tabId"))
+                    "close" -> BrowserEngineManager.closeTab(body.getString("tabId"))
+                    else -> throw IllegalArgumentException("Unknown tab action: $op")
+                }
+                HttpProtocol.sendJson(out, "200 OK", state)
+            }
+
+            req.path == "/api/browser/navigate" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val state = BrowserEngineManager.navigate(
+                    body.optString("tabId").takeIf { it.isNotBlank() },
+                    body.getString("url")
+                )
+                HttpProtocol.sendJson(out, "200 OK", state)
+            }
+
+            req.path == "/api/browser/action" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val state = BrowserEngineManager.action(
+                    body.optString("tabId").takeIf { it.isNotBlank() },
+                    body.getString("op")
+                )
+                HttpProtocol.sendJson(out, "200 OK", state)
+            }
+
+            req.path == "/api/browser/input" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val tabId = body.optString("tabId").takeIf { it.isNotBlank() }
+                when (body.getString("type")) {
+                    "click" -> BrowserEngineManager.dispatchClick(tabId, body.getDouble("x").toFloat(), body.getDouble("y").toFloat())
+                    "scroll" -> BrowserEngineManager.dispatchScroll(tabId, body.optInt("dx", 0), body.optInt("dy", 0))
+                    "text" -> BrowserEngineManager.dispatchTextInput(tabId, body.getString("text"), body.optBoolean("submit", false))
+                    "resize" -> BrowserEngineManager.resize(body.getInt("width"), body.getInt("height"))
+                    else -> throw IllegalArgumentException("Unknown input type")
+                }
+                HttpProtocol.sendJson(out, "200 OK", BrowserEngineManager.getStateJson())
+            }
+
+            req.path == "/api/browser/bookmark" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val state = if (body.optString("action") == "remove") {
+                    BrowserEngineManager.removeBookmark(body.getString("id"))
+                } else {
+                    BrowserEngineManager.addBookmark(body.optString("title"), body.getString("url"))
+                }
+                HttpProtocol.sendJson(out, "200 OK", state)
+            }
+
+            else -> HttpProtocol.sendError(out, "404 Not Found", "Unknown endpoint: ${req.path}")
+        }
+    }
+
+    private fun loadAssetBytes(assetPath: String): ByteArray =
+        assets.open(assetPath).use { it.readBytes() }
+
+    private fun mimeForAsset(path: String): String = when {
+        path.endsWith(".html") -> "text/html; charset=utf-8"
+        path.endsWith(".css") -> "text/css; charset=utf-8"
+        path.endsWith(".js") -> "application/javascript; charset=utf-8"
+        path.endsWith(".svg") -> "image/svg+xml"
+        path.endsWith(".json") -> "application/json; charset=utf-8"
+        path.endsWith(".png") -> "image/png"
+        else -> "application/octet-stream"
     }
 
     private fun stopHost() {
         serving = false
-        try { serverSocket?.close() } catch (_: Exception) { }
+        authManager.clearSessions()
+        try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
+        try { clientPool?.shutdownNow() } catch (_: Exception) {}
+        clientPool = null
         HostState.running.value = false
         HostState.address.value = "Not running"
+        HostState.localAddress.value = "Not running"
         HostState.pairingCode.value = "--------"
         HostState.message.value = "Host is stopped"
     }
@@ -179,19 +568,14 @@ document.querySelectorAll('.titlebar').forEach(function(bar){var win=bar.parentE
 
     private fun findLanAddress(): String? = try {
         NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
             .flatMap { it.inetAddresses.toList() }
             .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }?.hostAddress
     } catch (_: Exception) { null }
 
-    private fun newPairingCode(): String {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val random = SecureRandom()
-        return (1..8).map { chars[random.nextInt(chars.length)] }.joinToString("")
-    }
-
     private fun makeNotification(message: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("MOBILE TOWER")
+            .setContentTitle("Mobile Tower")
             .setContentText(message)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setOngoing(true)
