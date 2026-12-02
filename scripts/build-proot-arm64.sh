@@ -93,6 +93,9 @@ Checking for __attribute__ format: OK
 Checking for __attribute__ unused: OK
 EOF
 
+# Samba Waf requires a deterministic Python hash seed for cross-compilation.
+export PYTHONHASHSEED=1
+
 export CFLAGS="-O2 -fPIC -D_GNU_SOURCE"
 export LDFLAGS="-Wl,-z,noexecstack"
 
