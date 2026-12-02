@@ -27,10 +27,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      # The old "tools" SDK package has been removed from Google's package
+      # repository. Install only current command-line tools and platform-tools.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 12266719
+          packages: platform-tools
+          accept-android-sdk-licenses: true
 
       - name: Install Android NDK for ARM64 PRoot build
-        run: sdkmanager "ndk;27.2.12479018"
+        run: sdkmanager --install "ndk;27.2.12479018"
 
       - name: Build verified ARM64 PRoot runtime from source
         env:
