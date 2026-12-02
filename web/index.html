@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d18">
+  <title>MOBILE TOWER</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="desktop">
+    <header class="topbar">
+      <div class="brand"><span class="mark">MT</span><span>MOBILE TOWER</span></div>
+      <div class="status"><i></i> HOST NOT CONNECTED</div>
+    </header>
+    <section class="welcome">
+      <p class="eyebrow">PHONE-POWERED COMPUTING</p>
+      <h1>Your desktop.<br><span>Powered by your phone.</span></h1>
+      <p class="sub">Connect this browser to the MOBILE TOWER host running on your Android phone.</p>
+      <div class="connect">
+        <label for="host">Host address</label>
+        <div class="connect-row">
+          <input id="host" placeholder="http://192.168.1.x:PORT" autocomplete="url">
+          <button id="connect">Connect</button>
+        </div>
+        <small id="message">Prototype interface — host connection is not implemented yet.</small>
+      </div>
+    </section>
+    <section class="tiles">
+      <article><b>01</b><h2>Desktop session</h2><p>Linux desktop streamed from your phone.</p></article>
+      <article><b>02</b><h2>Files & apps</h2><p>Manage the host environment from your tablet.</p></article>
+      <article><b>03</b><h2>Windows compatibility</h2><p>Future Wine + Box64 experiments for supported apps.</p></article>
+    </section>
+    <footer>LOCAL-FIRST · AUTHENTICATED · EXPERIMENTAL</footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
