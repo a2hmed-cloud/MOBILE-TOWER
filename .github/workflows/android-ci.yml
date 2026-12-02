@@ -23,6 +23,10 @@ jobs:
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
+        with:
+          # The legacy SDK package named `tools` is no longer published.
+          # Install only platform-tools; the runner already has cmdline-tools.
+          packages: platform-tools
 
       - name: Install Android NDK for ARM64 PRoot build
         run: sdkmanager "ndk;27.2.12479018"
