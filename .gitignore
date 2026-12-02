@@ -1,9 +1,7 @@
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-.pub-cache/
+.gradle/
 build/
+**/build/
+local.properties
 .idea/
 .vscode/
 *.iml
