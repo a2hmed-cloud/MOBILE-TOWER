@@ -73,4 +73,36 @@ class LinuxRuntimeAndTerminalTest {
         val rootCompletions = terminal.suggestCompletions(s1.id, "cat no")
         assertTrue(rootCompletions.contains("notes.md"))
     }
+
+    @Test
+    fun `detects PROOT_ALPINE mode when proot binary and alpine rootfs are present`() {
+        val libDir = tempFolder.newFolder("native-libs")
+        val proot = File(libDir, "libproot.so").apply {
+            writeText("#!/bin/sh\necho mock-not-executed")
+            setExecutable(true)
+        }
+        val loader = File(libDir, "libproot_loader.so").apply {
+            writeText("")
+            setExecutable(true)
+        }
+        File(rootfs, "bin").mkdirs()
+        File(rootfs, "bin/sh").apply {
+            writeText("")
+            setExecutable(true)
+        }
+        File(rootfs, ".mobile-tower-installed").writeText("alpine-minirootfs-3.21.3-aarch64")
+
+        val prootRuntime = LinuxRuntimeManager(
+            rootfsDir = rootfs,
+            nativeLibDir = libDir,
+            systemShellPath = "/bin/sh",
+            deviceAbis = listOf("arm64-v8a")
+        )
+        val st = prootRuntime.status()
+        assertTrue(proot.exists() && loader.exists())
+        assertEquals(RuntimeMode.PROOT_ALPINE, st.mode)
+        assertTrue(st.prootBundled)
+        assertTrue(st.prootLoaderBundled)
+        assertTrue(st.alpineInstalled)
+    }
 }

@@ -17,16 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install native cross-build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config python3 make curl git file binutils
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: android-actions/setup-android@v3
-        with:
-          # The legacy SDK package named `tools` is no longer published.
-          # Install only platform-tools; the runner already has cmdline-tools.
-          packages: platform-tools
 
       - name: Install Android NDK for ARM64 PRoot build
         run: sdkmanager "ndk;27.2.12479018"
@@ -51,6 +52,7 @@ jobs:
           test -f app/build/outputs/apk/debug/app-debug.apk
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "assets/desktop/index.html"
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "lib/arm64-v8a/libproot.so"
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "lib/arm64-v8a/libproot_loader.so"
 
       - uses: actions/upload-artifact@v4
         with:
