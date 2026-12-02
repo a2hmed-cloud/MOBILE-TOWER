@@ -21,6 +21,8 @@ object HostState {
     val address = mutableStateOf("Not running")
     val pairingCode = mutableStateOf("--------")
     val message = mutableStateOf("Host is stopped")
+    val linuxInstalled = mutableStateOf(false)
+    val installingLinux = mutableStateOf(false)
 }
 
 class LocalHostService : Service() {
