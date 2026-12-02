@@ -148,7 +148,9 @@ cd proot-src/src
 
 export PKG_CONFIG_PATH="$TALLOC_PREFIX/lib/pkgconfig"
 export PROOT_UNBUNDLE_LOADER="/data/local/tmp/proot-loader"
-export CPPFLAGS="-DARG_MAX=131072"
+# PRoot includes talloc headers from the isolated cross-build prefix.
+export CPPFLAGS="-DARG_MAX=131072 -I$TALLOC_PREFIX/include"
+export CFLAGS="${CFLAGS:-} -I$TALLOC_PREFIX/include"
 export CFLAGS="-O2"
 export LDFLAGS="-Wl,-z,noexecstack"
 
