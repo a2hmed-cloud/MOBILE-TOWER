@@ -641,6 +641,12 @@ class PackageManager(
                     try {
                         task.message = "Waiting for Ubuntu apt lock (Box64 + Wine)…"
                         synchronized(ubuntuAptLock) {
+                            desktopRootfsDir?.let { dRoot ->
+                                File(dRoot, "opt").listFiles()?.filter { it.name.startsWith("wine-wow64-staging") }?.forEach {
+                                    deleteTreeSafely(it)
+                                }
+                                File(dRoot, "tmp/wine.tar.xz").delete()
+                            }
                             task.message = "Installing Box64 & Wine WoW64 for ARM64…"
                             val script = """
                                 set -e
@@ -653,24 +659,37 @@ class PackageManager(
                                   curl -fsSL https://ryanfortner.github.io/box64-debs/KEY.gpg | gpg --dearmor --yes -o /usr/share/keyrings/box64-archive-keyring.gpg
                                   echo "deb [signed-by=/usr/share/keyrings/box64-archive-keyring.gpg] https://ryanfortner.github.io/box64-debs/debian ./" > /etc/apt/sources.list.d/box64.list
                                   apt-get -o DPkg::Lock::Timeout=180 update
-                                  apt-get -o DPkg::Lock::Timeout=180 install -y box64-android || apt-get -o DPkg::Lock::Timeout=180 install -y box64 || true
+                                  apt-get -o DPkg::Lock::Timeout=180 install -y box64-android || apt-get -o DPkg::Lock::Timeout=180 install -y box64
                                 fi
                                 if [ ! -x /opt/wine-wow64/bin/wine ]; then
-                                  WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+wow64-amd64\.tar\.xz' | head -n 1)
+                                  RELEASE_JSON=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest)
+                                  WINE_URL=${'$'}(printf '%s\n' "${'$'}RELEASE_JSON" | grep -oE 'https://[^"]+/wine-[0-9.]+-amd64-wow64\.tar\.xz' | head -n 1)
                                   if [ -z "${'$'}WINE_URL" ]; then
-                                    WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+amd64\.tar\.xz' | head -n 1)
+                                    WINE_URL=${'$'}(printf '%s\n' "${'$'}RELEASE_JSON" | grep -oE 'https://[^"]+amd64-wow64\.tar\.xz' | head -n 1)
+                                  fi
+                                  if [ -z "${'$'}WINE_URL" ]; then
+                                    WINE_URL=${'$'}(printf '%s\n' "${'$'}RELEASE_JSON" | grep -oE 'https://[^"]+amd64\.tar\.xz' | head -n 1)
                                   fi
                                   test -n "${'$'}WINE_URL"
-                                  rm -rf /tmp/wine.tar.xz /opt/wine-wow64-staging
+                                  STAGE_DIR="/opt/wine-wow64-staging-${'$'}${'$'}"
+                                  rm -f /tmp/wine.tar.xz
+                                  mkdir -p "${'$'}STAGE_DIR"
                                   curl -fL --retry 3 "${'$'}WINE_URL" -o /tmp/wine.tar.xz
-                                  mkdir -p /opt/wine-wow64-staging
-                                  tar -xJf /tmp/wine.tar.xz -C /opt/wine-wow64-staging --strip-components=1
-                                  rm -rf /opt/wine-wow64 /tmp/wine.tar.xz
-                                  mv /opt/wine-wow64-staging /opt/wine-wow64
+                                  tar --no-same-owner --no-same-permissions -xJf /tmp/wine.tar.xz -C "${'$'}STAGE_DIR" --strip-components=1
+                                  chmod -R u+rwX "${'$'}STAGE_DIR" || true
+                                  chmod +x "${'$'}STAGE_DIR"/bin/* 2>/dev/null || true
+                                  rm -f /tmp/wine.tar.xz
+                                  if [ -e /opt/wine-wow64 ]; then
+                                    chmod -R u+rwX /opt/wine-wow64 2>/dev/null || true
+                                    rm -rf /opt/wine-wow64 || mv /opt/wine-wow64 "/opt/wine-wow64-old-${'$'}${'$'}" || true
+                                  fi
+                                  mv "${'$'}STAGE_DIR" /opt/wine-wow64
                                 fi
                                 mkdir -p /usr/local/bin
+                                WINE64_BIN="/opt/wine-wow64/bin/wine"
+                                if [ -x /opt/wine-wow64/bin/wine64 ]; then WINE64_BIN="/opt/wine-wow64/bin/wine64"; fi
                                 printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine "${'$'}@"\n' > /usr/local/bin/wine
-                                printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine64 "${'$'}@"\n' > /usr/local/bin/wine64
+                                printf '#!/bin/sh\nexec box64 %s "${'$'}@"\n' "${'$'}WINE64_BIN" > /usr/local/bin/wine64
                                 printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wineserver "${'$'}@"\n' > /usr/local/bin/wineserver
                                 chmod 755 /usr/local/bin/wine /usr/local/bin/wine64 /usr/local/bin/wineserver
                             """.trimIndent()
@@ -785,7 +804,10 @@ class PackageManager(
             }
             "box64-wine" -> {
                 val dRoot = desktopRootfsDir ?: throw IllegalStateException("Desktop container missing.")
-                File(dRoot, "opt/wine-wow64").deleteRecursively()
+                deleteTreeSafely(File(dRoot, "opt/wine-wow64"))
+                File(dRoot, "opt").listFiles()?.filter { it.name.startsWith("wine-wow64-") }?.forEach {
+                    deleteTreeSafely(it)
+                }
                 listOf("usr/local/bin/wine", "usr/local/bin/wine64", "usr/local/bin/wineserver").forEach {
                     File(dRoot, it).delete()
                 }
@@ -793,6 +815,22 @@ class PackageManager(
             }
             else -> throw IllegalStateException("Cannot remove package ${spec.id}")
         }
+    }
+
+    private fun deleteTreeSafely(target: File) {
+        val p = target.toPath()
+        if (java.nio.file.Files.isSymbolicLink(p)) {
+            java.nio.file.Files.deleteIfExists(p)
+            return
+        }
+        if (target.isDirectory) {
+            target.setWritable(true, false)
+            target.setExecutable(true, false)
+            target.listFiles()?.forEach { child -> deleteTreeSafely(child) }
+        } else if (target.exists()) {
+            target.setWritable(true, false)
+        }
+        java.nio.file.Files.deleteIfExists(p)
     }
 
     fun installBatch(packageIds: List<String>, completeWizard: Boolean = false): JSONObject {
