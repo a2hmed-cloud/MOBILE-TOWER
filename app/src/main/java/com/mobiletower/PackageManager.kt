@@ -309,13 +309,13 @@ class PackageManager(
             id = "ubuntu-firefox",
             name = "Firefox Desktop (X11)",
             category = "desktop",
-            description = "Desktop Mozilla Firefox (or Chromium) rendered natively inside the XFCE X11 Display.",
+            description = "Official Mozilla Firefox ARM64 .deb rendered natively inside the XFCE X11 Display.",
             approxSizeLabel = "110 MB",
             approxSizeBytes = 110L * 1024L * 1024L,
             dependencies = listOf("x11-xfce-desktop"),
             kind = "apt",
             apkPackage = "firefox",
-            verifyBinaryPaths = listOf("usr/bin/firefox", "usr/bin/firefox-esr", "snap/bin/firefox"),
+            verifyBinaryPaths = listOf("usr/bin/firefox", "usr/bin/firefox-esr"),
             removable = true,
             defaultSelected = false
         ),
@@ -349,6 +349,7 @@ class PackageManager(
     )
 
     private val lock = Any()
+    private val ubuntuAptLock = Any()
     private val enabledModules = mutableSetOf(
         "download-manager",
         "archive-manager",
@@ -481,8 +482,15 @@ class PackageManager(
                 }
                 val action = alpineInstallerAction
                     ?: throw IllegalStateException("Alpine installer is unavailable in this environment.")
-                val task = PackageTaskState(packageId, "install", "running", "Downloading and verifying Alpine ARM64 rootfs…")
-                activeTasks[packageId] = task
+                val task = synchronized(lock) {
+                    val existing = activeTasks[packageId]
+                    if (existing != null && existing.status == "running") {
+                        return JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", existing.message)
+                    }
+                    PackageTaskState(packageId, "install", "running", "Downloading and verifying Alpine ARM64 rootfs…").also {
+                        activeTasks[packageId] = it
+                    }
+                }
                 HostState.installingLinux.value = true
                 thread(name = "pkg-install-$packageId") {
                     try {
@@ -498,7 +506,7 @@ class PackageManager(
                         NotificationBus.post("Package Manager", task.message)
                     } catch (e: Exception) {
                         task.status = "failed"
-                        task.message = "Install failed: ${e.message ?: "unknown error"}"
+                        task.message = "Install failed (${e.javaClass.simpleName}): ${e.message ?: "unknown error"}"
                         HostState.installingLinux.value = false
                         NotificationBus.post("Package Install Failed", task.message)
                     }
@@ -513,8 +521,15 @@ class PackageManager(
                 }
                 val action = ubuntuInstallerAction
                     ?: throw IllegalStateException("Ubuntu Desktop installer is unavailable in this context.")
-                val task = PackageTaskState(packageId, "install", "running", "Downloading Ubuntu 24.04 LTS ARM64 base…")
-                activeTasks[packageId] = task
+                val task = synchronized(lock) {
+                    val existing = activeTasks[packageId]
+                    if (existing != null && existing.status == "running") {
+                        return JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", existing.message)
+                    }
+                    PackageTaskState(packageId, "install", "running", "Downloading Ubuntu 24.04 LTS ARM64 base…").also {
+                        activeTasks[packageId] = it
+                    }
+                }
                 thread(name = "pkg-install-$packageId") {
                     try {
                         action { msg -> task.message = msg }
@@ -529,7 +544,7 @@ class PackageManager(
                         NotificationBus.post("Desktop Base", task.message)
                     } catch (e: Exception) {
                         task.status = "failed"
-                        task.message = "Ubuntu install failed: ${e.message ?: "unknown error"}"
+                        task.message = "Ubuntu install failed (${e.javaClass.simpleName}): ${e.message ?: "unknown error"}"
                         NotificationBus.post("Desktop Install Failed", task.message)
                     }
                 }
@@ -543,31 +558,65 @@ class PackageManager(
                     throw IllegalStateException("Install 'Ubuntu 24.04 ARM64 Desktop Base' first before installing ${spec.name}.")
                 }
                 val aptPkgs = spec.apkPackage ?: throw IllegalStateException("No apt packages mapped for ${spec.id}")
-                val task = PackageTaskState(packageId, "install", "running", "Running apt-get install for ${spec.name}…")
-                activeTasks[packageId] = task
+                val task = synchronized(lock) {
+                    val existing = activeTasks[packageId]
+                    if (existing != null && existing.status == "running") {
+                        return JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", existing.message)
+                    }
+                    PackageTaskState(packageId, "install", "running", "Queued apt-get install for ${spec.name}…").also {
+                        activeTasks[packageId] = it
+                    }
+                }
                 thread(name = "pkg-apt-$packageId") {
                     try {
-                        val cmd = "apt-get update && apt-get install -y --no-install-recommends $aptPkgs"
-                        val res = runtimeManager.executeDesktopCommand(
-                            command = cmd,
-                            guestWorkDir = "/",
-                            timeoutMs = 600_000L
-                        ) { line ->
-                            if (line.isNotBlank()) task.message = line.take(140)
-                        }
-                        val verified = isPackageInstalled(spec)
-                        if (res.exitCode == 0 && verified) {
-                            task.status = "succeeded"
-                            task.message = "${spec.name} installed and verified."
-                            NotificationBus.post("Desktop Package Ready", task.message)
-                        } else {
-                            task.status = "failed"
-                            task.message = "apt exited ${res.exitCode}: ${(res.stderr.ifBlank { res.stdout }).takeLast(240)}"
-                            NotificationBus.post("Package Install Failed", task.message)
+                        task.message = "Waiting for Ubuntu apt lock (${spec.name})…"
+                        synchronized(ubuntuAptLock) {
+                            if (isPackageInstalled(spec)) {
+                                task.status = "succeeded"
+                                task.message = "${spec.name} installed and verified."
+                                return@synchronized
+                            }
+                            task.message = "Preparing apt-get install for ${spec.name}…"
+                            val firefoxSetup = if (spec.id == "ubuntu-firefox") {
+                                """
+                                apt-get -o DPkg::Lock::Timeout=180 update
+                                apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends ca-certificates curl gnupg
+                                install -d -m 0755 /etc/apt/keyrings /etc/apt/sources.list.d /etc/apt/preferences.d
+                                curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg | gpg --dearmor --yes -o /etc/apt/keyrings/packages.mozilla.org.gpg
+                                echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" > /etc/apt/sources.list.d/mozilla.list
+                                printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > /etc/apt/preferences.d/mozilla
+                                """.trimIndent()
+                            } else ""
+
+                            val cmd = buildString {
+                                appendLine("set -e")
+                                appendLine("export DEBIAN_FRONTEND=noninteractive")
+                                appendLine("dpkg --configure -a || true")
+                                if (firefoxSetup.isNotEmpty()) appendLine(firefoxSetup)
+                                appendLine("apt-get -o DPkg::Lock::Timeout=180 update")
+                                appendLine("apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends $aptPkgs")
+                            }
+                            val res = runtimeManager.executeDesktopCommand(
+                                command = cmd,
+                                guestWorkDir = "/",
+                                timeoutMs = 1_200_000L
+                            ) { line ->
+                                if (line.isNotBlank()) task.message = line.take(140)
+                            }
+                            val verified = isPackageInstalled(spec)
+                            if (res.exitCode == 0 && verified) {
+                                task.status = "succeeded"
+                                task.message = "${spec.name} installed and verified."
+                                NotificationBus.post("Desktop Package Ready", task.message)
+                            } else {
+                                task.status = "failed"
+                                task.message = "apt exited ${res.exitCode}: ${(res.stderr.ifBlank { res.stdout }).takeLast(240)}"
+                                NotificationBus.post("Package Install Failed", task.message)
+                            }
                         }
                     } catch (e: Exception) {
                         task.status = "failed"
-                        task.message = "apt failed: ${e.message ?: "unknown"}"
+                        task.message = "apt failed (${e.javaClass.simpleName}): ${e.message ?: "unknown"}"
                     }
                 }
                 JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", task.message)
@@ -579,61 +628,73 @@ class PackageManager(
                 if (!runtimeManager.isDesktopRootfsInstalled()) {
                     throw IllegalStateException("Install 'Ubuntu 24.04 ARM64 Desktop Base' first before installing Box64 + Wine.")
                 }
-                val task = PackageTaskState(packageId, "install", "running", "Installing Box64 & Wine WoW64 for ARM64…")
-                activeTasks[packageId] = task
+                val task = synchronized(lock) {
+                    val existing = activeTasks[packageId]
+                    if (existing != null && existing.status == "running") {
+                        return JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", existing.message)
+                    }
+                    PackageTaskState(packageId, "install", "running", "Queued Box64 & Wine WoW64 install…").also {
+                        activeTasks[packageId] = it
+                    }
+                }
                 thread(name = "pkg-box64-wine") {
                     try {
-                        val script = """
-                            set -e
-                            export DEBIAN_FRONTEND=noninteractive
-                            apt-get update
-                            apt-get install -y --no-install-recommends ca-certificates curl wget gnupg xz-utils libfreetype6 libfontconfig1 libgl1 libx11-6 libxext6 libxrender1 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1 libasound2t64 || apt-get install -y --no-install-recommends ca-certificates curl wget gnupg xz-utils libfreetype6 libfontconfig1 libgl1 libx11-6 libxext6 libxrender1 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1
-                            if ! command -v box64 >/dev/null 2>&1; then
-                              mkdir -p /etc/apt/sources.list.d /usr/share/keyrings
-                              curl -fsSL https://ryanfortner.github.io/box64-debs/KEY.gpg | gpg --dearmor --yes -o /usr/share/keyrings/box64-archive-keyring.gpg
-                              echo "deb [signed-by=/usr/share/keyrings/box64-archive-keyring.gpg] https://ryanfortner.github.io/box64-debs/debian ./" > /etc/apt/sources.list.d/box64.list
-                              apt-get update
-                              apt-get install -y box64-android || apt-get install -y box64 || true
-                            fi
-                            if [ ! -x /opt/wine-wow64/bin/wine ]; then
-                              WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+wow64-amd64\.tar\.xz' | head -n 1)
-                              if [ -z "${'$'}WINE_URL" ]; then
-                                WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+amd64\.tar\.xz' | head -n 1)
-                              fi
-                              test -n "${'$'}WINE_URL"
-                              rm -rf /tmp/wine.tar.xz /opt/wine-wow64-staging
-                              curl -fL --retry 3 "${'$'}WINE_URL" -o /tmp/wine.tar.xz
-                              mkdir -p /opt/wine-wow64-staging
-                              tar -xJf /tmp/wine.tar.xz -C /opt/wine-wow64-staging --strip-components=1
-                              rm -rf /opt/wine-wow64 /tmp/wine.tar.xz
-                              mv /opt/wine-wow64-staging /opt/wine-wow64
-                            fi
-                            mkdir -p /usr/local/bin
-                            printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine "${'$'}@"\n' > /usr/local/bin/wine
-                            printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine64 "${'$'}@"\n' > /usr/local/bin/wine64
-                            printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wineserver "${'$'}@"\n' > /usr/local/bin/wineserver
-                            chmod 755 /usr/local/bin/wine /usr/local/bin/wine64 /usr/local/bin/wineserver
-                        """.trimIndent()
-                        val res = runtimeManager.executeDesktopCommand(
-                            command = script,
-                            guestWorkDir = "/tmp",
-                            timeoutMs = 840_000L
-                        ) { line ->
-                            if (line.isNotBlank()) task.message = line.take(140)
-                        }
-                        val verified = isPackageInstalled(spec)
-                        if (res.exitCode == 0 && verified) {
-                            task.status = "succeeded"
-                            task.message = "Box64 + Wine WoW64 installed and verified!"
-                            NotificationBus.post("Box64 + Wine Ready", task.message)
-                        } else {
-                            task.status = "failed"
-                            task.message = "Setup exited ${res.exitCode}: ${(res.stderr.ifBlank { res.stdout }).takeLast(240)}"
-                            NotificationBus.post("Box64 + Wine Failed", task.message)
+                        task.message = "Waiting for Ubuntu apt lock (Box64 + Wine)…"
+                        synchronized(ubuntuAptLock) {
+                            task.message = "Installing Box64 & Wine WoW64 for ARM64…"
+                            val script = """
+                                set -e
+                                export DEBIAN_FRONTEND=noninteractive
+                                dpkg --configure -a || true
+                                apt-get -o DPkg::Lock::Timeout=180 update
+                                apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends ca-certificates curl wget gnupg xz-utils libfreetype6 libfontconfig1 libgl1 libx11-6 libxext6 libxrender1 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1 libasound2t64 || apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends ca-certificates curl wget gnupg xz-utils libfreetype6 libfontconfig1 libgl1 libx11-6 libxext6 libxrender1 libxi6 libxrandr2 libxcursor1 libxinerama1 libxxf86vm1
+                                if ! command -v box64 >/dev/null 2>&1; then
+                                  mkdir -p /etc/apt/sources.list.d /usr/share/keyrings
+                                  curl -fsSL https://ryanfortner.github.io/box64-debs/KEY.gpg | gpg --dearmor --yes -o /usr/share/keyrings/box64-archive-keyring.gpg
+                                  echo "deb [signed-by=/usr/share/keyrings/box64-archive-keyring.gpg] https://ryanfortner.github.io/box64-debs/debian ./" > /etc/apt/sources.list.d/box64.list
+                                  apt-get -o DPkg::Lock::Timeout=180 update
+                                  apt-get -o DPkg::Lock::Timeout=180 install -y box64-android || apt-get -o DPkg::Lock::Timeout=180 install -y box64 || true
+                                fi
+                                if [ ! -x /opt/wine-wow64/bin/wine ]; then
+                                  WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+wow64-amd64\.tar\.xz' | head -n 1)
+                                  if [ -z "${'$'}WINE_URL" ]; then
+                                    WINE_URL=${'$'}(curl -fsSL https://api.github.com/repos/Kron4ek/Wine-Builds/releases/latest | grep -oE 'https://[^"]+amd64\.tar\.xz' | head -n 1)
+                                  fi
+                                  test -n "${'$'}WINE_URL"
+                                  rm -rf /tmp/wine.tar.xz /opt/wine-wow64-staging
+                                  curl -fL --retry 3 "${'$'}WINE_URL" -o /tmp/wine.tar.xz
+                                  mkdir -p /opt/wine-wow64-staging
+                                  tar -xJf /tmp/wine.tar.xz -C /opt/wine-wow64-staging --strip-components=1
+                                  rm -rf /opt/wine-wow64 /tmp/wine.tar.xz
+                                  mv /opt/wine-wow64-staging /opt/wine-wow64
+                                fi
+                                mkdir -p /usr/local/bin
+                                printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine "${'$'}@"\n' > /usr/local/bin/wine
+                                printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wine64 "${'$'}@"\n' > /usr/local/bin/wine64
+                                printf '#!/bin/sh\nexec box64 /opt/wine-wow64/bin/wineserver "${'$'}@"\n' > /usr/local/bin/wineserver
+                                chmod 755 /usr/local/bin/wine /usr/local/bin/wine64 /usr/local/bin/wineserver
+                            """.trimIndent()
+                            val res = runtimeManager.executeDesktopCommand(
+                                command = script,
+                                guestWorkDir = "/tmp",
+                                timeoutMs = 1_200_000L
+                            ) { line ->
+                                if (line.isNotBlank()) task.message = line.take(140)
+                            }
+                            val verified = isPackageInstalled(spec)
+                            if (res.exitCode == 0 && verified) {
+                                task.status = "succeeded"
+                                task.message = "Box64 + Wine WoW64 installed and verified!"
+                                NotificationBus.post("Box64 + Wine Ready", task.message)
+                            } else {
+                                task.status = "failed"
+                                task.message = "Setup exited ${res.exitCode}: ${(res.stderr.ifBlank { res.stdout }).takeLast(240)}"
+                                NotificationBus.post("Box64 + Wine Failed", task.message)
+                            }
                         }
                     } catch (e: Exception) {
                         task.status = "failed"
-                        task.message = "Box64 + Wine error: ${e.message ?: "unknown"}"
+                        task.message = "Box64 + Wine error (${e.javaClass.simpleName}): ${e.message ?: "unknown"}"
                     }
                 }
                 JSONObject().put("packageId", packageId).put("installed", false).put("running", true).put("message", task.message)
@@ -712,7 +773,9 @@ class PackageManager(
                     throw IllegalStateException("Requires active PRoot + Ubuntu Desktop Base to remove apt packages.")
                 }
                 val aptPkgs = spec.apkPackage ?: throw IllegalStateException("No apt packages mapped.")
-                val res = runtimeManager.executeDesktopCommand("apt-get remove -y $aptPkgs", "/", timeoutMs = 120_000L)
+                val res = synchronized(ubuntuAptLock) {
+                    runtimeManager.executeDesktopCommand("apt-get -o DPkg::Lock::Timeout=180 remove -y $aptPkgs", "/", timeoutMs = 180_000L)
+                }
                 val stillPresent = isPackageInstalled(spec)
                 JSONObject()
                     .put("packageId", packageId)

@@ -459,7 +459,7 @@ class LinuxRuntimeManager(
                 } catch (_: Exception) {}
             }.apply { start() }
 
-            val finished = process.waitFor(timeoutMs.coerceIn(5_000L, 900_000L), TimeUnit.MILLISECONDS)
+            val finished = process.waitFor(timeoutMs.coerceIn(5_000L, 1_500_000L), TimeUnit.MILLISECONDS)
             if (!finished) process.destroyForcibly()
             readerThread.join(2000L)
             val exit = if (finished) process.exitValue() else 124

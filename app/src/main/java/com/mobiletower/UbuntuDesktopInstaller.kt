@@ -61,8 +61,12 @@ object UbuntuDesktopInstaller {
         return candidates.maxByOrNull { it.first }!!
     }
 
+    private val installLock = Any()
+
     fun extractTarGzRootfs(archive: File, stagingDir: File, markerVersion: String) {
-        if (stagingDir.exists()) stagingDir.deleteRecursively()
+        if (stagingDir.exists() || Files.isSymbolicLink(stagingDir.toPath())) {
+            deleteTreeSafely(stagingDir)
+        }
         stagingDir.mkdirs()
         val stagingCanonical = stagingDir.canonicalFile
 
@@ -74,7 +78,13 @@ object UbuntuDesktopInstaller {
                 val entry = tar.nextEntry ?: break
                 val out = safeChild(stagingCanonical, entry.name)
                 when {
-                    entry.isDirectory -> out.mkdirs()
+                    entry.isDirectory -> {
+                        if (Files.isSymbolicLink(out.toPath())) {
+                            // Keep merged-/usr or existing symlink directory intact
+                        } else {
+                            out.mkdirs()
+                        }
+                    }
                     entry.isSymbolicLink -> {
                         val rawTarget = entry.linkName
                         out.parentFile?.mkdirs()
@@ -87,7 +97,7 @@ object UbuntuDesktopInstaller {
                         require(candidateTarget.canonicalFile.toPath().startsWith(stagingCanonical.toPath())) {
                             "Archive contains an unsafe symlink: $rawTarget"
                         }
-                        if (out.exists() || Files.isSymbolicLink(out.toPath())) out.delete()
+                        removeExistingPath(out)
                         val linkTarget = if (!rawTarget.startsWith("/")) {
                             java.nio.file.Paths.get(rawTarget)
                         } else {
@@ -103,7 +113,7 @@ object UbuntuDesktopInstaller {
                         extractedBytes += entry.size
                         require(extractedBytes <= MAX_EXTRACTED) { "Ubuntu rootfs exceeded extraction safety limit" }
                         out.parentFile?.mkdirs()
-                        if (Files.isSymbolicLink(out.toPath())) out.delete()
+                        removeExistingPath(out)
                         FileOutputStream(out).use { output -> tar.copyTo(output) }
                         if (entry.mode and 0b001001001 != 0) out.setExecutable(true, false)
                     }
@@ -116,7 +126,7 @@ object UbuntuDesktopInstaller {
             val linkSource = safeChild(stagingCanonical, targetName.removePrefix("./").removePrefix("/"))
             if (linkSource.exists()) {
                 linkDest.parentFile?.mkdirs()
-                if (linkDest.exists() || Files.isSymbolicLink(linkDest.toPath())) linkDest.delete()
+                removeExistingPath(linkDest)
                 try {
                     Files.createLink(linkDest.toPath(), linkSource.toPath())
                 } catch (_: Exception) {
@@ -130,14 +140,18 @@ object UbuntuDesktopInstaller {
         File(stagingCanonical, ".mobile-tower-ubuntu-installed").writeText(markerVersion)
     }
 
-    fun install(context: Context, progress: (String) -> Unit) {
+    fun install(context: Context, progress: (String) -> Unit) = synchronized(installLock) {
         val root = rootfsDir(context)
+        if (isInstalled(root)) {
+            progress("Ubuntu 24.04 ARM64 Desktop Base is already installed.")
+            return@synchronized
+        }
         val staging = File(context.filesDir, "desktop-rootfs-staging")
 
         progress("Fetching Ubuntu 24.04 ARM64 release manifest…")
         val sumsText = fetchText(BASE_URL + "SHA256SUMS")
         val (archiveName, expectedSha) = parseUbuntuSha256Sums(sumsText)
-        val archive = File(context.cacheDir, archiveName)
+        val archive = File.createTempFile("ubuntu-base-", ".tar.gz", context.cacheDir)
 
         try {
             progress("Downloading $archiveName…")
@@ -177,7 +191,7 @@ object UbuntuDesktopInstaller {
             progress("Extracting Ubuntu 24.04 ARM64 rootfs…")
             extractTarGzRootfs(archive, staging, archiveName.removeSuffix(".tar.gz"))
 
-            if (root.exists()) root.deleteRecursively()
+            if (root.exists() || Files.isSymbolicLink(root.toPath())) deleteTreeSafely(root)
             check(staging.renameTo(root)) { "Could not finalize Ubuntu Desktop rootfs" }
             val verifyErr = verifyDetails(root)
             require(verifyErr == null) { verifyErr ?: "Ubuntu verification failed" }
@@ -186,8 +200,31 @@ object UbuntuDesktopInstaller {
             progress("Ubuntu 24.04 ARM64 Desktop Base installed.")
         } finally {
             archive.delete()
-            if (staging.exists()) staging.deleteRecursively()
+            if (staging.exists() || Files.isSymbolicLink(staging.toPath())) deleteTreeSafely(staging)
         }
+    }
+
+    private fun removeExistingPath(pathFile: File) {
+        val p = pathFile.toPath()
+        if (Files.isSymbolicLink(p)) {
+            Files.deleteIfExists(p)
+        } else if (pathFile.isDirectory) {
+            deleteTreeSafely(pathFile)
+        } else {
+            Files.deleteIfExists(p)
+        }
+    }
+
+    private fun deleteTreeSafely(target: File) {
+        val p = target.toPath()
+        if (Files.isSymbolicLink(p)) {
+            Files.deleteIfExists(p)
+            return
+        }
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { child -> deleteTreeSafely(child) }
+        }
+        Files.deleteIfExists(p)
     }
 
     fun configureContainerEnvironment(rootfs: File) {

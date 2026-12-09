@@ -172,4 +172,78 @@ class DesktopDisplayAndWebSocketTest {
         assertFalse("Absolute rootfs symlink must never leak staging path: $awkTarget", awkTarget.contains("staging"))
         assertTrue(File(finalRootViaSymlink, "etc/alternatives/awk").exists())
     }
+
+    @Test
+    fun `extracts Ubuntu systemd timer symlinks before lib symlink and cleans stale staging symlinks`() {
+        val tarGz = tempFolder.newFile("ubuntu-systemd-order.tar.gz")
+        TarArchiveOutputStream(GZIPOutputStream(FileOutputStream(tarGz))).use { tar ->
+            // Exact Canonical ubuntu-base-24.04 tar order: etc/systemd/... appears BEFORE lib -> usr/lib!
+            tar.putArchiveEntry(TarArchiveEntry("etc/systemd/system/timers.target.wants/dpkg-db-backup.timer", TarArchiveEntry.LF_SYMLINK).apply {
+                linkName = "/lib/systemd/system/dpkg-db-backup.timer"
+            })
+            tar.closeArchiveEntry()
+
+            tar.putArchiveEntry(TarArchiveEntry("lib", TarArchiveEntry.LF_SYMLINK).apply { linkName = "usr/lib" })
+            tar.closeArchiveEntry()
+
+            val payload = "#!/bin/sh\necho ok\n".toByteArray()
+            for (path in listOf("usr/bin/apt-get", "usr/bin/dash", "usr/lib/systemd/system/dpkg-db-backup.timer")) {
+                tar.putArchiveEntry(TarArchiveEntry(path).apply { size = payload.size.toLong(); mode = 0b111101101 })
+                tar.write(payload)
+                tar.closeArchiveEntry()
+            }
+            tar.putArchiveEntry(TarArchiveEntry("usr/bin/sh", TarArchiveEntry.LF_SYMLINK).apply { linkName = "dash" })
+            tar.closeArchiveEntry()
+        }
+
+        val staging = File(tempFolder.root, "desktop-rootfs-staging")
+        // Pre-seed stale staging symlink at the exact path that previously collided
+        val staleTimer = File(staging, "etc/systemd/system/timers.target.wants/dpkg-db-backup.timer")
+        staleTimer.parentFile!!.mkdirs()
+        Files.createSymbolicLink(staleTimer.toPath(), java.nio.file.Paths.get("/nonexistent/stale"))
+
+        UbuntuDesktopInstaller.extractTarGzRootfs(tarGz, staging, "ubuntu-base-24.04.5-base-arm64")
+        val finalRoot = File(tempFolder.root, "desktop-rootfs-final")
+        assertTrue(staging.renameTo(finalRoot))
+        assertNull(UbuntuDesktopInstaller.verifyDetails(finalRoot))
+        assertTrue(File(finalRoot, "etc/systemd/system/timers.target.wants/dpkg-db-backup.timer").exists())
+    }
+
+    @Test
+    fun `prevents duplicate concurrent ubuntu-desktop-base install threads`() {
+        val rt = LinuxRuntimeManager(
+            rootfsDir = alpineRoot,
+            nativeLibDir = nativeLibs,
+            systemShellPath = "/bin/sh",
+            desktopRootfsDir = ubuntuRoot
+        )
+        val stateFile = File(tempFolder.root, "pkg-state.json")
+        var invocations = 0
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+
+        val pm = PackageManager(
+            rootfsDir = alpineRoot,
+            stateFile = stateFile,
+            runtimeManager = rt,
+            desktopRootfsDir = ubuntuRoot,
+            ubuntuInstallerAction = { progress ->
+                invocations++
+                started.countDown()
+                progress("Downloading Ubuntu…")
+                gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        )
+
+        val first = pm.installPackage("ubuntu-desktop-base")
+        assertTrue(first.getBoolean("running"))
+        assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+
+        val second = pm.installPackage("ubuntu-desktop-base")
+        assertTrue(second.getBoolean("running"))
+        gate.countDown()
+        Thread.sleep(100)
+
+        assertEquals("Second install call must attach to active task instead of launching a racing thread", 1, invocations)
+    }
 }

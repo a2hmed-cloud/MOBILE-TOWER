@@ -56,11 +56,17 @@ object AlpineInstaller {
         return if (marker.isFile) marker.readText().trim() else null
     }
 
-    fun install(context: Context, progress: (String) -> Unit) {
+    private val installLock = Any()
+
+    fun install(context: Context, progress: (String) -> Unit) = synchronized(installLock) {
         val root = rootfsDir(context)
+        if (isInstalled(context)) {
+            progress("Alpine Linux ARM64 base is already installed.")
+            return@synchronized
+        }
         val staging = File(context.filesDir, "linux-rootfs-staging")
         val archiveName = resolveLatestMinirootfsName(progress)
-        val archive = File(context.cacheDir, archiveName)
+        val archive = File.createTempFile("alpine-minirootfs-", ".tar.gz", context.cacheDir)
 
         try {
             progress("Fetching SHA-256 checksum for $archiveName…")
@@ -106,7 +112,7 @@ object AlpineInstaller {
             require(actual == expected) { "Alpine checksum verification failed" }
 
             progress("Extracting Alpine ARM64 rootfs…")
-            if (staging.exists()) staging.deleteRecursively()
+            if (staging.exists() || staging.isSymbolicLink()) deleteTreeSafely(staging)
             staging.mkdirs()
             val stagingCanonical = staging.canonicalFile
             var extracted = 0L
@@ -115,7 +121,7 @@ object AlpineInstaller {
                     val entry = tar.nextEntry ?: break
                     val out = safeChild(stagingCanonical, entry.name)
                     if (entry.isDirectory) {
-                        out.mkdirs()
+                        if (!out.isSymbolicLink()) out.mkdirs()
                     } else if (entry.isSymbolicLink) {
                         val rawTarget = entry.linkName
                         out.parentFile?.mkdirs()
@@ -128,7 +134,7 @@ object AlpineInstaller {
                         require(candidateTarget.canonicalFile.toPath().startsWith(stagingCanonical.toPath())) {
                             "Archive contains an unsafe symbolic link"
                         }
-                        if (out.exists() || out.isSymbolicLink()) out.delete()
+                        removeExistingPath(out)
                         val linkTarget = if (!rawTarget.startsWith("/")) {
                             java.nio.file.Paths.get(rawTarget)
                         } else {
@@ -140,7 +146,7 @@ object AlpineInstaller {
                         extracted += entry.size
                         require(extracted <= MAX_EXTRACTED) { "Linux filesystem exceeded safety limit" }
                         out.parentFile?.mkdirs()
-                        if (out.isSymbolicLink()) out.delete()
+                        removeExistingPath(out)
                         FileOutputStream(out).use { output -> tar.copyTo(output) }
                         if (entry.mode and 0b001001001 != 0) out.setExecutable(true, false)
                     }
@@ -163,13 +169,37 @@ object AlpineInstaller {
             }
 
             File(staging, ".mobile-tower-installed").writeText(archiveName.removeSuffix(".tar.gz"))
-            if (root.exists()) root.deleteRecursively()
+            if (root.exists() || root.isSymbolicLink()) deleteTreeSafely(root)
             check(staging.renameTo(root)) { "Could not finalize Linux filesystem" }
             ensureWorkspaceDirs(context)
             progress("Alpine Linux ARM64 base installed ($archiveName).")
         } finally {
             archive.delete()
+            if (staging.exists() || staging.isSymbolicLink()) deleteTreeSafely(staging)
         }
+    }
+
+    private fun removeExistingPath(pathFile: File) {
+        val p = pathFile.toPath()
+        if (java.nio.file.Files.isSymbolicLink(p)) {
+            java.nio.file.Files.deleteIfExists(p)
+        } else if (pathFile.isDirectory) {
+            deleteTreeSafely(pathFile)
+        } else {
+            java.nio.file.Files.deleteIfExists(p)
+        }
+    }
+
+    private fun deleteTreeSafely(target: File) {
+        val p = target.toPath()
+        if (java.nio.file.Files.isSymbolicLink(p)) {
+            java.nio.file.Files.deleteIfExists(p)
+            return
+        }
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { child -> deleteTreeSafely(child) }
+        }
+        java.nio.file.Files.deleteIfExists(p)
     }
 
     private fun resolveLatestMinirootfsName(progress: (String) -> Unit): String {

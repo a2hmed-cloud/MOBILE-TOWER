@@ -94,7 +94,7 @@
                     ${p.taskMessage ? `<div class="pkg-note">${escapeHtml(p.taskMessage)}</div>` : ''}
                     <div class="pkg-actions">
                       ${!p.installed
-                        ? `<button class="btn-primary" data-install="${escapeHtml(p.id)}" ${state.busy ? 'disabled' : ''}>Install</button>`
+                        ? `<button class="btn-primary" data-install="${escapeHtml(p.id)}" ${state.busy || p.taskStatus === 'running' ? 'disabled' : ''}>${p.taskStatus === 'running' ? 'Installing…' : 'Install'}</button>`
                         : (p.removable
                             ? `<button class="btn-danger" data-remove="${escapeHtml(p.id)}" ${state.busy ? 'disabled' : ''}>Remove</button>`
                             : `<span class="pkg-meta">Core System</span>`)}
@@ -108,6 +108,7 @@
 
         listEl.querySelectorAll('[data-install]').forEach(btn => {
           btn.onclick = async () => {
+            if (btn.disabled) return;
             state.busy = true;
             btn.disabled = true;
             btn.textContent = 'Installing…';
@@ -117,7 +118,9 @@
                 body: JSON.stringify({ packageId: btn.dataset.install })
               });
               toast(res.message || 'Install updated');
-              if (res.running) setTimeout(refresh, 2500);
+              if (res.running && !state.pollTimer) {
+                state.pollTimer = setInterval(refresh, 2000);
+              }
             } catch (err) { toast(err.message); }
             state.busy = false;
             refresh();
