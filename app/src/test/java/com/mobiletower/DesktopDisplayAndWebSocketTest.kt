@@ -255,4 +255,25 @@ class DesktopDisplayAndWebSocketTest {
 
         assertEquals("Second install call must attach to active task instead of launching a racing thread", 1, invocations)
     }
+
+    @Test
+    fun `sanitizes seamless app session IDs and reports clean unstarted state`() {
+        val rt = LinuxRuntimeManager(
+            rootfsDir = alpineRoot,
+            nativeLibDir = nativeLibs,
+            systemShellPath = "/bin/sh",
+            desktopRootfsDir = ubuntuRoot
+        )
+        val dm = DesktopDisplayManager(rt, ubuntuRoot)
+
+        assertEquals("_home_tower_Desktop_My_Game_exe", DesktopDisplayManager.sanitizeSessionId("/home/tower/Desktop/My Game.exe"))
+        assertEquals("firefox", DesktopDisplayManager.sanitizeSessionId("firefox"))
+        assertNull(dm.getAppSessionPort("firefox"))
+
+        val missing = dm.appSessionStatusJson("firefox")
+        assertFalse(missing.getBoolean("found"))
+        assertFalse(missing.getBoolean("running"))
+        assertEquals(0, dm.listAppSessionsJson().getJSONArray("sessions").length())
+        assertTrue(dm.stopAppSession("firefox").getBoolean("stopped"))
+    }
 }

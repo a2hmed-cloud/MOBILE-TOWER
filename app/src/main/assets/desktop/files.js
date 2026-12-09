@@ -195,7 +195,7 @@
         const isWinRun = !entry.isDir && (lowerName.endsWith('.exe') || lowerName.endsWith('.msi') || lowerName.endsWith('.bat'));
         const items = [
           { label: entry.isDir ? 'Open Folder' : 'Preview / Open', action: () => openEntry(entry) },
-          ...(isWinRun ? [{ label: 'Run in Desktop Display (Box64/Wine)', action: () => WM.openApp('display', { launchTarget: entry.path }) }] : []),
+          ...(isWinRun ? [{ label: 'Run App Window (Box64 + Wine)', action: () => WM.openSeamlessApp(entry.path, { appTitle: entry.name }) }] : []),
           { label: 'Details & Checksum', action: () => showDetails(entry) },
           { label: 'Copy', action: () => { state.clipboard = { mode: 'copy', paths: [entry.path] }; pasteBtn.hidden = false; toast(`Copied ${entry.name}`); } },
           { label: 'Cut (Move)', action: () => { state.clipboard = { mode: 'cut', paths: [entry.path] }; pasteBtn.hidden = false; toast(`Ready to move ${entry.name}`); } },

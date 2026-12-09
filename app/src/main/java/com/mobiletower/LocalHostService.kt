@@ -143,7 +143,16 @@ class LocalHostService : Service() {
                         HttpProtocol.sendError(out, "401 Unauthorized", "Pairing authentication required")
                         return
                     }
-                    WebSocketVncBridge.bridge(socket, bufferedIn, out, req.headers)
+                    val sessionParam = req.queryParams["session"]?.trim()
+                    val vncPort = if (!sessionParam.isNullOrEmpty() && sessionParam != "desktop") {
+                        displayManager.getAppSessionPort(sessionParam) ?: run {
+                            HttpProtocol.sendError(out, "503 Service Unavailable", "App session is not running: $sessionParam")
+                            return
+                        }
+                    } else {
+                        DesktopDisplayManager.DEFAULT_VNC_PORT
+                    }
+                    WebSocketVncBridge.bridge(socket, bufferedIn, out, req.headers, vncPort = vncPort)
                     return
                 }
 
@@ -810,6 +819,53 @@ class LocalHostService : Service() {
                 HttpProtocol.sendJson(out, "200 OK", JSONObject().put("cleared", true))
             }
 
+            // Seamless Rootless App Windows (/api/apps/*)
+            req.path == "/api/apps/sessions" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", displayManager.listAppSessionsJson())
+            }
+
+            req.path == "/api/apps/status" && req.method == "GET" -> {
+                val sid = req.queryParams["sessionId"] ?: throw IllegalArgumentException("Missing sessionId")
+                HttpProtocol.sendJson(out, "200 OK", displayManager.appSessionStatusJson(sid))
+            }
+
+            req.path == "/api/apps/launch" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val target = body.getString("target")
+                val sid = body.optString("sessionId").takeIf { it.isNotBlank() }
+                    ?: DesktopDisplayManager.sanitizeSessionId(target)
+                val title = body.optString("appTitle").takeIf { it.isNotBlank() }
+                val width = body.optInt("width", 1040)
+                val height = body.optInt("height", 660)
+                val cwd = body.optString("cwd", "/home/tower")
+                HttpProtocol.sendJson(
+                    out,
+                    "200 OK",
+                    displayManager.launchSeamlessApp(
+                        sessionId = sid,
+                        target = target,
+                        title = title,
+                        width = width,
+                        height = height,
+                        workingDir = cwd
+                    )
+                )
+            }
+
+            req.path == "/api/apps/resize" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val sid = body.getString("sessionId")
+                val width = body.getInt("width")
+                val height = body.getInt("height")
+                HttpProtocol.sendJson(out, "200 OK", displayManager.resizeAppSession(sid, width, height))
+            }
+
+            req.path == "/api/apps/stop" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val sid = body.getString("sessionId")
+                HttpProtocol.sendJson(out, "200 OK", displayManager.stopAppSession(sid))
+            }
+
             else -> HttpProtocol.sendError(out, "404 Not Found", "Unknown endpoint: ${req.path}")
         }
     }
@@ -831,6 +887,7 @@ class LocalHostService : Service() {
         serving = false
         authManager.clearSessions()
         if (::displayManager.isInitialized) {
+            try { displayManager.stopAllAppSessions() } catch (_: Exception) {}
             try { displayManager.stopDisplay() } catch (_: Exception) {}
         }
         try { serverSocket?.close() } catch (_: Exception) {}

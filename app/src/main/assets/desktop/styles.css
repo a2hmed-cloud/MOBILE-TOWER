@@ -1257,3 +1257,87 @@ html[data-wallpaper="daylight"] .wallpaper {
   overflow: auto;
   z-index: 5;
 }
+
+/* Seamless Rootless App Window */
+.seamless-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #0f172a;
+}
+.seamless-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--surface-sub);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.seamless-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+.seamless-status-dot.live { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+.seamless-status-dot.err { background: #ef4444; }
+.seamless-status-text {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seamless-bar .btn-ghost { padding: 3px 7px; font-size: 11px; }
+.seamless-kbd-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface-sub);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.seamless-kbd-bar[hidden] { display: none; }
+.seamless-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  outline: none;
+}
+.seamless-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  touch-action: none;
+  cursor: default;
+}
+.seamless-canvas[hidden] { display: none; }
+.seamless-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.92);
+  z-index: 4;
+}
+.seamless-overlay[hidden] { display: none; }
+.seamless-card {
+  width: min(460px, 94%);
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+

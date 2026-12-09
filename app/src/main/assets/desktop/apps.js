@@ -304,7 +304,7 @@
             label: 'Firefox',
             glyphCls: 'glyph-orange',
             svgHtml: Icons.icon('browser', 24),
-            onClick: () => WM.openApp('display', { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' })
+            onClick: () => WM.openSeamlessApp('firefox', { appTitle: 'Firefox' })
           });
         }
         if (latestDisplayStatus?.vncInstalled) {
@@ -312,7 +312,7 @@
             label: 'X11 Term',
             glyphCls: 'glyph-dark',
             svgHtml: Icons.icon('terminal', 22),
-            onClick: () => WM.openApp('display', { launchTarget: 'xfce4-terminal', appTitle: 'XFCE4 Terminal' })
+            onClick: () => WM.openSeamlessApp('xfce4-terminal', { appTitle: 'X11 Terminal' })
           });
         }
         if (latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed) {
@@ -320,7 +320,7 @@
             label: 'Wine (.exe)',
             glyphCls: 'glyph-green',
             svgHtml: Icons.icon('exe', 24),
-            onClick: () => WM.openApp('display', { launchTarget: 'winefile', appTitle: 'Wine File — Windows (.exe)' })
+            onClick: () => WM.openSeamlessApp('winefile', { appTitle: 'Wine File (.exe)' })
           });
         }
 
@@ -334,7 +334,7 @@
             svgHtml: g.svg,
             onClick: () => {
               if (entry.isDir) WM.openApp('files', { path: entry.path });
-              else if (isWinRun) WM.openApp('display', { launchTarget: entry.path, appTitle: entry.name });
+              else if (isWinRun) WM.openSeamlessApp(entry.path, { appTitle: entry.name });
               else if (window.MT.Preview) window.MT.Preview.open(entry.path);
               else WM.openApp('files', { path: '/home/tower/Desktop' });
             },
@@ -342,7 +342,10 @@
               e.preventDefault();
               e.stopPropagation();
               contextMenu(e.clientX, e.clientY, [
-                ...(isWinRun ? [{ label: 'Run with Box64 + Wine', action: () => WM.openApp('display', { launchTarget: entry.path, appTitle: entry.name }) }] : []),
+                ...(isWinRun ? [
+                  { label: 'Open App Window (Box64 + Wine)', action: () => WM.openSeamlessApp(entry.path, { appTitle: entry.name }) },
+                  { label: 'Run inside XFCE Desktop', action: () => WM.openApp('display', { launchTarget: entry.path, appTitle: entry.name }) }
+                ] : []),
                 { label: entry.isDir ? 'Open Folder' : 'Open / Preview', action: () => entry.isDir ? WM.openApp('files', { path: entry.path }) : window.MT.Preview?.open(entry.path) },
                 { label: 'Show in Files', action: () => WM.openApp('files', { path: '/home/tower/Desktop' }) },
                 { sep: true },
@@ -486,9 +489,9 @@
     async function renderSpotlight(q) {
       const apps = [
         { id: 'display', icon: Icons.icon('desktop', 16), name: 'Linux Display', meta: 'Full X11/XFCE Desktop & Box64+Wine' },
-        ...(latestDisplayStatus?.firefoxInstalled ? [{ id: 'display', opts: { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' }, icon: Icons.icon('browser', 16), name: 'Firefox (Linux X11)', meta: 'Desktop Mozilla Firefox ARM64' }] : []),
-        ...(latestDisplayStatus?.vncInstalled ? [{ id: 'display', opts: { launchTarget: 'xfce4-terminal', appTitle: 'XFCE4 Terminal' }, icon: Icons.icon('terminal', 16), name: 'XFCE4 Terminal', meta: 'Linux Desktop X11 Terminal' }] : []),
-        ...(latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed ? [{ id: 'display', opts: { launchTarget: 'winefile', appTitle: 'Wine File — Windows (.exe)' }, icon: Icons.icon('exe', 16), name: 'Wine (.exe Runner)', meta: 'Run Windows .exe apps & games via Box64' }] : []),
+        ...(latestDisplayStatus?.firefoxInstalled ? [{ seamless: 'firefox', appTitle: 'Firefox', icon: Icons.icon('browser', 16), name: 'Firefox', meta: 'Standalone Firefox ARM64 Window' }] : []),
+        ...(latestDisplayStatus?.vncInstalled ? [{ seamless: 'xfce4-terminal', appTitle: 'X11 Terminal', icon: Icons.icon('terminal', 16), name: 'X11 Terminal', meta: 'Standalone Linux X11 Terminal' }] : []),
+        ...(latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed ? [{ seamless: 'winefile', appTitle: 'Wine File (.exe)', icon: Icons.icon('exe', 16), name: 'Wine (.exe Runner)', meta: 'Run Windows .exe apps directly in MOBILE TOWER' }] : []),
         { id: 'files', icon: Icons.icon('folder', 16), name: 'Files', meta: 'Linux File Manager & Preview' },
         { id: 'terminal', icon: Icons.icon('terminal', 16), name: 'Terminal', meta: 'Interactive Linux Shell' },
         { id: 'browser', icon: Icons.icon('browser', 16), name: 'Browser', meta: 'Chromium WebView Engine' },
@@ -513,7 +516,11 @@
         const row = document.createElement('button');
         row.className = 'spot-row';
         row.innerHTML = `<span>${a.icon}</span><strong>${escapeHtml(a.name)}</strong><span class="spot-meta">${escapeHtml(a.meta)}</span>`;
-        row.onclick = () => { spotBackdrop.hidden = true; WM.openApp(a.id, a.opts || {}); };
+        row.onclick = () => {
+          spotBackdrop.hidden = true;
+          if (a.seamless) WM.openSeamlessApp(a.seamless, { appTitle: a.appTitle });
+          else WM.openApp(a.id, a.opts || {});
+        };
         spotResults.appendChild(row);
       });
       files.forEach(f => {

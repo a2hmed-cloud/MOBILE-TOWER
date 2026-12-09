@@ -11,6 +11,14 @@ window.MT = window.MT || {};
       this.appFactories[id] = config;
     },
 
+    openSeamlessApp(target, opts = {}) {
+      const raw = String(target || '').trim();
+      const cleanId = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 44) || 'app';
+      const winId = `seamless:${cleanId}`;
+      const title = opts.appTitle || raw.split('/').pop() || 'Linux App';
+      return this.openApp(winId, { ...opts, sessionId: cleanId, target: raw, appTitle: title });
+    },
+
     openApp(id, opts = {}) {
       const existing = this.windows.get(id);
       if (existing) {
@@ -20,7 +28,7 @@ window.MT = window.MT || {};
         return existing;
       }
 
-      const cfg = this.appFactories[id];
+      const cfg = this.appFactories[id] || (id.startsWith('seamless:') ? this.appFactories['seamless-app'] : null);
       if (!cfg) return null;
 
       const layer = document.getElementById('window-layer');

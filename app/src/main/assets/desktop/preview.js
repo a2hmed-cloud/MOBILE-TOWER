@@ -161,7 +161,7 @@
         body.querySelector('[data-act="open-pkg"]').onclick = () => WM.openApp('packages');
         body.querySelector('[data-act="open-display"]').onclick = () => WM.openApp('display');
         body.querySelector('[data-act="run-display"]')?.addEventListener('click', () => {
-          WM.openApp('display', { launchTarget: info.path });
+          WM.openSeamlessApp(info.path, { appTitle: info.name });
         });
         body.querySelector('[data-act="run-wine"]')?.addEventListener('click', () => {
           const dir = info.path.substring(0, info.path.lastIndexOf('/')) || '/home/tower';

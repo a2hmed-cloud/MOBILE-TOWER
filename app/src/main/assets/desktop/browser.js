@@ -325,7 +325,7 @@
 
       const linuxFfBtn = container.querySelector('[data-act="open-linux-ff"]');
       if (linuxFfBtn) {
-        linuxFfBtn.onclick = () => WM.openApp('display', { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' });
+        linuxFfBtn.onclick = () => WM.openSeamlessApp('firefox', { appTitle: 'Firefox' });
       }
       (async () => {
         try {
