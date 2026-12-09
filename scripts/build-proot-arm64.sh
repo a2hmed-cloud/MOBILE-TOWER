@@ -146,6 +146,13 @@ cd "$WORK_DIR"
 git clone --depth 1 https://github.com/termux/proot.git proot-src
 cd proot-src/src
 
+# The upstream ashmem_memfd extension uses strcmp/memset but omits string.h.
+# Patch the source at build time instead of carrying a fork of PRoot.
+ASHMEM_SOURCE="extension/ashmem_memfd/ashmem_memfd.c"
+if [[ -f "$ASHMEM_SOURCE" ]] && ! grep -q '^#include <string.h>' "$ASHMEM_SOURCE"; then
+  sed -i '1i#include <string.h>' "$ASHMEM_SOURCE"
+fi
+
 export PKG_CONFIG_PATH="$TALLOC_PREFIX/lib/pkgconfig"
 export PROOT_UNBUNDLE_LOADER="/data/local/tmp/proot-loader"
 # PRoot includes talloc headers from the isolated cross-build prefix.
