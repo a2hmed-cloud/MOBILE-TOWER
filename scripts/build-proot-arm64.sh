@@ -159,7 +159,9 @@ export PROOT_UNBUNDLE_LOADER="/data/local/tmp/proot-loader"
 export CPPFLAGS="-DARG_MAX=131072 -I$TALLOC_PREFIX/include"
 export CFLAGS="${CFLAGS:-} -I$TALLOC_PREFIX/include"
 export CFLAGS="-O2"
-export LDFLAGS="-Wl,-z,noexecstack"
+# Make the freshly built static talloc archive visible to every PRoot link step.
+export LDFLAGS="-L$TALLOC_PREFIX/lib -Wl,-z,noexecstack"
+export LIBRARY_PATH="$TALLOC_PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
 make -f GNUmakefile -j"$(nproc)" V=1 proot loader/loader
 
