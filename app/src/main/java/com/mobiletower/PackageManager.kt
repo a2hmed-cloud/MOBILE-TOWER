@@ -388,7 +388,11 @@ class PackageManager(
             "apk" -> spec.verifyBinaryPaths.any { rel -> File(rootfsDir, rel).exists() }
             "apt" -> {
                 val dRoot = desktopRootfsDir ?: return false
-                spec.verifyBinaryPaths.isNotEmpty() && spec.verifyBinaryPaths.any { rel -> File(dRoot, rel).exists() }
+                if (spec.id == "ubuntu-firefox") {
+                    DesktopDisplayManager(runtimeManager, dRoot).isFirefoxInstalled()
+                } else {
+                    spec.verifyBinaryPaths.isNotEmpty() && spec.verifyBinaryPaths.any { rel -> File(dRoot, rel).exists() }
+                }
             }
             "box64-wine" -> {
                 val dRoot = desktopRootfsDir ?: return false
@@ -594,7 +598,7 @@ class PackageManager(
                                 appendLine("dpkg --configure -a || true")
                                 if (firefoxSetup.isNotEmpty()) appendLine(firefoxSetup)
                                 appendLine("apt-get -o DPkg::Lock::Timeout=180 update")
-                                appendLine("apt-get -o DPkg::Lock::Timeout=180 install -y --no-install-recommends $aptPkgs")
+                                appendLine("apt-get -o DPkg::Lock::Timeout=180 install -y --allow-downgrades --no-install-recommends $aptPkgs")
                             }
                             val res = runtimeManager.executeDesktopCommand(
                                 command = cmd,

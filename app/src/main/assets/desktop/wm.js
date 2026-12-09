@@ -16,7 +16,7 @@ window.MT = window.MT || {};
       if (existing) {
         if (existing.minimized) this.restoreWindow(id);
         this.focusWindow(id);
-        if (opts.onOpen && existing.instance?.onOpen) existing.instance.onOpen(opts);
+        if (existing.instance?.onOpen) existing.instance.onOpen(opts);
         return existing;
       }
 
@@ -42,6 +42,7 @@ window.MT = window.MT || {};
       el.style.width = `${width}px`;
       el.style.height = `${height}px`;
 
+      const winTitle = opts.appTitle || cfg.title;
       el.innerHTML = `
         <div class="win-titlebar">
           <div class="traffic-lights">
@@ -49,7 +50,7 @@ window.MT = window.MT || {};
             <button class="tl-btn tl-min" title="Minimize" aria-label="Minimize">−</button>
             <button class="tl-btn tl-max" title="Maximize" aria-label="Maximize">+</button>
           </div>
-          <div class="win-title">${escapeHtml(cfg.title)}</div>
+          <div class="win-title">${escapeHtml(winTitle)}</div>
         </div>
         <div class="win-body"></div>
         <div class="resize-handle rh-n" data-dir="n"></div>
@@ -69,7 +70,7 @@ window.MT = window.MT || {};
       const titleEl = el.querySelector('.win-title');
       const winObj = {
         id,
-        title: cfg.title,
+        title: winTitle,
         el,
         body,
         titleEl,

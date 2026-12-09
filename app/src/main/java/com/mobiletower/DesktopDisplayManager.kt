@@ -79,6 +79,19 @@ class DesktopDisplayManager(
         "usr/bin/wine64"
     ).any { File(desktopRootfsDir, it).exists() }
 
+    fun isFirefoxInstalled(): Boolean {
+        if (File(desktopRootfsDir, "usr/lib/firefox/firefox").exists() ||
+            File(desktopRootfsDir, "usr/bin/firefox-esr").exists()
+        ) return true
+        val ff = File(desktopRootfsDir, "usr/bin/firefox")
+        if (!ff.exists()) return false
+        return try {
+            if (ff.length() < 8192L) !ff.readText().contains("snap install firefox") else true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun isRunning(): Boolean = synchronized(lock) {
         xvncProcess?.isAlive == true && isTcpPortOpen(DEFAULT_VNC_PORT)
     }
@@ -90,6 +103,7 @@ class DesktopDisplayManager(
         val xfceOk = isDesktopSessionInstalled()
         val box64Ok = isBox64Installed()
         val wineOk = isWineInstalled()
+        val firefoxOk = isFirefoxInstalled()
         val running = isRunning()
 
         return JSONObject()
@@ -100,6 +114,7 @@ class DesktopDisplayManager(
             .put("desktopSessionInstalled", xfceOk)
             .put("box64Installed", box64Ok)
             .put("wineInstalled", wineOk)
+            .put("firefoxInstalled", firefoxOk)
             .put("running", running)
             .put("display", DEFAULT_DISPLAY)
             .put("vncPort", DEFAULT_VNC_PORT)
@@ -214,7 +229,14 @@ class DesktopDisplayManager(
             extraEnv = mapOf(
                 "DISPLAY" to DEFAULT_DISPLAY,
                 "LIBGL_ALWAYS_SOFTWARE" to "1",
-                "NO_AT_BRIDGE" to "1"
+                "NO_AT_BRIDGE" to "1",
+                "GDK_BACKEND" to "x11",
+                "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
+                "MOZ_DISABLE_GMP_SANDBOX" to "1",
+                "MOZ_DISABLE_RDD_SANDBOX" to "1",
+                "MOZ_DISABLE_UTILITY_SANDBOX" to "1",
+                "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX" to "1",
+                "MOZ_WEBRENDER" to "0"
             )
         ).apply { redirectErrorStream(true) }
 
@@ -289,6 +311,13 @@ class DesktopDisplayManager(
                 "DISPLAY" to DEFAULT_DISPLAY,
                 "LIBGL_ALWAYS_SOFTWARE" to "1",
                 "MESA_GL_VERSION_OVERRIDE" to "3.3",
+                "GDK_BACKEND" to "x11",
+                "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
+                "MOZ_DISABLE_GMP_SANDBOX" to "1",
+                "MOZ_DISABLE_RDD_SANDBOX" to "1",
+                "MOZ_DISABLE_UTILITY_SANDBOX" to "1",
+                "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX" to "1",
+                "MOZ_WEBRENDER" to "0",
                 "WINEPREFIX" to "/home/tower/.wine",
                 "WINEDEBUG" to "-all,err+module",
                 "BOX64_NOBANNER" to "1"

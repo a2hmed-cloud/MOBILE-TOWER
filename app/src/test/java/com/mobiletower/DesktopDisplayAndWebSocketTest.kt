@@ -96,6 +96,7 @@ class DesktopDisplayAndWebSocketTest {
         assertFalse(st.getBoolean("vncInstalled"))
         assertFalse(st.getBoolean("box64Installed"))
         assertFalse(st.getBoolean("wineInstalled"))
+        assertFalse(st.getBoolean("firefoxInstalled"))
 
         // Populate disk markers + binaries honestly
         File(nativeLibs, "libproot.so").apply { writeText(""); setExecutable(true) }
@@ -109,6 +110,8 @@ class DesktopDisplayAndWebSocketTest {
         File(ubuntuRoot, "usr/local/bin").mkdirs()
         File(ubuntuRoot, "usr/local/bin/box64").writeText("")
         File(ubuntuRoot, "usr/local/bin/wine").writeText("")
+        // Ubuntu's Snap wrapper script must NOT count as installed Firefox
+        File(ubuntuRoot, "usr/bin/firefox").writeText("#!/bin/sh\necho 'Requires snap install firefox'\n")
         File(ubuntuRoot, ".mobile-tower-ubuntu-installed").writeText("ubuntu-base-24.04.2-base-arm64")
 
         st = dm.statusJson()
@@ -117,6 +120,12 @@ class DesktopDisplayAndWebSocketTest {
         assertTrue(st.getBoolean("vncInstalled"))
         assertTrue(st.getBoolean("box64Installed"))
         assertTrue(st.getBoolean("wineInstalled"))
+        assertFalse("Ubuntu Snap dummy wrapper must not mark Firefox as installed", st.getBoolean("firefoxInstalled"))
+
+        File(ubuntuRoot, "usr/lib/firefox").mkdirs()
+        File(ubuntuRoot, "usr/lib/firefox/firefox").writeText("ELF")
+        st = dm.statusJson()
+        assertTrue("Mozilla ARM64 .deb binary must mark Firefox as installed", st.getBoolean("firefoxInstalled"))
 
         val cmd = DesktopDisplayManager.buildWindowsLaunchCommand("/home/tower/Downloads/Game Setup's/setup.exe")
         assertTrue(cmd.startsWith("wine "))

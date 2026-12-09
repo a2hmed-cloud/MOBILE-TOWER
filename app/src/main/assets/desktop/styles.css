@@ -232,13 +232,16 @@ html[data-wallpaper="daylight"] .wallpaper {
   position: absolute;
   top: 18px;
   right: 18px;
+  bottom: 94px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  flex-wrap: wrap-reverse;
+  align-content: flex-start;
+  gap: 10px 14px;
   z-index: 2;
 }
 .desktop-icon {
-  width: 82px;
+  width: 84px;
   padding: 6px 4px;
   border-radius: 12px;
   display: flex;
@@ -247,9 +250,19 @@ html[data-wallpaper="daylight"] .wallpaper {
   gap: 6px;
   color: #f8fafc;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.72);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
+  text-align: center;
   transition: background 0.15s ease, transform 0.15s ease;
+}
+.desktop-icon span:last-child {
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.25;
 }
 .desktop-icon:hover { background: rgba(255, 255, 255, 0.14); }
 .desktop-icon:active { transform: scale(0.95); }
@@ -268,6 +281,8 @@ html[data-wallpaper="daylight"] .wallpaper {
 .glyph-dark { background: linear-gradient(145deg, #1e293b, #090d16); color: #7dd3fc; font-size: 13px; font-family: var(--font-mono); }
 .glyph-cyan { background: linear-gradient(145deg, #38bdf8, #0284c7); color: #fff; }
 .glyph-amber { background: linear-gradient(145deg, #fbbf24, #d97706); color: #fff; }
+.glyph-orange { background: linear-gradient(145deg, #fb923c, #ea580c); color: #fff; }
+.glyph-green { background: linear-gradient(145deg, #34d399, #059669); color: #fff; }
 .glyph-slate { background: linear-gradient(145deg, #64748b, #334155); color: #fff; }
 .glyph-purple { background: linear-gradient(145deg, #a78bfa, #6d28d9); color: #fff; }
 

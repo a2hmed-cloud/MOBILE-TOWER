@@ -73,6 +73,7 @@
         } else if (!anyRunning && state.pollTimer) {
           clearInterval(state.pollTimer);
           state.pollTimer = null;
+          window.MT.refreshDesktopApps?.();
         }
 
         listEl.innerHTML = groups.map(g => {

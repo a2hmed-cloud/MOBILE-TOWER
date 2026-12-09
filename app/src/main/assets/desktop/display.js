@@ -96,7 +96,8 @@
             </select>
             <button class="btn-secondary" data-act="run-exe">${Icons.icon('exe', 14)} Run .exe</button>
             <button class="btn-secondary" data-act="run-term">${Icons.icon('terminal', 14)} X11 Term</button>
-            <button class="btn-secondary" data-act="run-ff">${Icons.icon('browser', 14)} Desktop App</button>
+            <button class="btn-secondary" data-act="run-ff">${Icons.icon('browser', 14)} Firefox</button>
+            <button class="btn-secondary" data-act="run-wine" hidden>${Icons.icon('folder', 14)} Wine File</button>
             <span style="flex:1"></span>
             <button class="btn-secondary" data-act="logs">${Icons.icon('info', 14)} Logs</button>
             <button class="btn-secondary" data-act="fullscreen" title="Fullscreen">${Icons.icon('maximize', 14)}</button>
@@ -437,6 +438,11 @@
         startBtn.disabled = !st.prootBundled || !st.ubuntuInstalled || !st.vncInstalled;
         stopBtn.disabled = !st.running;
 
+        const runFfBtn = container.querySelector('[data-act="run-ff"]');
+        const runWineBtn = container.querySelector('[data-act="run-wine"]');
+        if (runFfBtn) runFfBtn.hidden = !st.firefoxInstalled;
+        if (runWineBtn) runWineBtn.hidden = !(st.wineInstalled && st.box64Installed);
+
         if (state.showLogs) {
           logsEl.hidden = false;
           logsEl.textContent = (st.logs || []).join('\n') || 'No X11/Wine logs captured yet.';
@@ -453,7 +459,11 @@
 
         canvas.hidden = true;
         setupEl.hidden = false;
-        connLabel.textContent = st.running ? 'Display server running — connecting…' : 'Desktop Display Offline';
+        if (state.pendingExe) {
+          connLabel.textContent = `Starting X11 Desktop & launching ${state.pendingExe}…`;
+        } else {
+          connLabel.textContent = st.running ? 'Display server running — connecting…' : 'Desktop Display Offline';
+        }
 
         setupEl.innerHTML = `
           <div class="display-setup-card">
@@ -461,14 +471,14 @@
               <div class="glyph glyph-blue" style="width:44px;height:44px;border-radius:12px">${Icons.icon('desktop', 22)}</div>
               <div>
                 <h3 style="margin:0">Linux Computer Display &amp; Windows .exe Runner</h3>
-                <p class="cc-sub" style="margin:2px 0 0">Stream a live XFCE4 desktop, Linux GUI apps, and Box64 + Wine Windows programs inside your browser.</p>
+                <p class="cc-sub" style="margin:2px 0 0">${state.pendingExe ? `Launching ${escapeHtml(state.pendingExe)} inside your X11 desktop window…` : 'Stream a live XFCE4 desktop, Firefox, Linux GUI apps, and Box64 + Wine Windows programs directly inside MOBILE TOWER.'}</p>
               </div>
             </div>
             <div class="kv-grid">
               <div class="kv-box"><small>1. PROOT NATIVE BINARY</small><strong>${st.prootBundled ? 'Bundled (libproot.so)' : 'Missing (Build via GitHub CI)'}</strong></div>
               <div class="kv-box"><small>2. UBUNTU 24.04 ARM64 BASE</small><strong>${st.ubuntuInstalled ? 'Installed' : 'Not Installed'}</strong></div>
               <div class="kv-box"><small>3. X11 + TIGERVNC + XFCE4</small><strong>${st.vncInstalled ? 'Installed' : 'Not Installed'}</strong></div>
-              <div class="kv-box"><small>4. BOX64 + WINE WOW64 (.EXE)</small><strong>${st.wineInstalled && st.box64Installed ? 'Ready' : 'Not Installed'}</strong></div>
+              <div class="kv-box"><small>4. BOX64 + WINE / FIREFOX</small><strong>${st.wineInstalled && st.box64Installed ? 'Wine Ready' : 'Wine Not Installed'}${st.firefoxInstalled ? ' · Firefox Ready' : ''}</strong></div>
             </div>
             ${!st.prootBundled ? `<div class="pkg-note" style="margin-top:12px">PRoot native binary (libproot.so) is not bundled in this local preview APK. Build the APK using the repository's GitHub Actions <strong>Android CI</strong> workflow (which compiles PRoot + NDK) to unlock Ubuntu, X11, and Box64+Wine execution on your phone.</div>` : ''}
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
@@ -476,6 +486,7 @@
               ${st.ubuntuInstalled && !st.vncInstalled ? `<button class="btn-primary" data-install="x11-xfce-desktop">Install X11 + XFCE4 Desktop</button>` : ''}
               ${st.vncInstalled && !(st.wineInstalled && st.box64Installed) ? `<button class="btn-secondary" data-install="box64-wine">Install Box64 + Wine (.exe)</button>` : ''}
               ${st.prootBundled && st.ubuntuInstalled && st.vncInstalled ? `<button class="btn-primary" data-act="connect-now">${Icons.icon('play', 14)} Launch Full Desktop Display</button>` : ''}
+              ${st.prootBundled && st.ubuntuInstalled && st.vncInstalled && st.firefoxInstalled ? `<button class="btn-secondary" data-act="launch-firefox-now">${Icons.icon('browser', 14)} Launch Firefox</button>` : ''}
               <button class="btn-secondary" data-act="open-pkgs">${Icons.icon('packages', 14)} Package Manager</button>
             </div>
           </div>
@@ -499,6 +510,12 @@
         });
         setupEl.querySelector('[data-act="open-pkgs"]').onclick = () => WM.openApp('packages');
         setupEl.querySelector('[data-act="connect-now"]')?.addEventListener('click', startAndConnect);
+        setupEl.querySelector('[data-act="launch-firefox-now"]')?.addEventListener('click', () => {
+          win.titleEl.textContent = 'Firefox — Linux Desktop';
+          win.title = 'Firefox — Linux Desktop';
+          document.getElementById('mb-active-app').textContent = win.title;
+          launchTarget('firefox');
+        });
       }
 
       async function startAndConnect() {
@@ -517,6 +534,7 @@
       }
 
       async function launchTarget(target) {
+        connLabel.textContent = `Starting X11 & launching ${target}…`;
         try {
           const res = await api('/api/display/launch', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -567,7 +585,18 @@
         if (path) launchTarget(path);
       };
       container.querySelector('[data-act="run-term"]').onclick = () => launchTarget('xfce4-terminal');
-      container.querySelector('[data-act="run-ff"]').onclick = () => launchTarget('firefox');
+      container.querySelector('[data-act="run-ff"]').onclick = () => {
+        win.titleEl.textContent = 'Firefox — Linux Desktop';
+        win.title = 'Firefox — Linux Desktop';
+        document.getElementById('mb-active-app').textContent = win.title;
+        launchTarget('firefox');
+      };
+      container.querySelector('[data-act="run-wine"]').onclick = () => {
+        win.titleEl.textContent = 'Wine File — Windows (.exe) Runner';
+        win.title = 'Wine File — Windows (.exe) Runner';
+        document.getElementById('mb-active-app').textContent = win.title;
+        launchTarget('winefile');
+      };
       container.querySelector('[data-act="logs"]').onclick = () => {
         state.showLogs = !state.showLogs;
         renderSetup();
@@ -582,12 +611,17 @@
 
       return {
         onOpen(o) {
+          if (o?.appTitle) {
+            win.titleEl.textContent = o.appTitle;
+            win.title = o.appTitle;
+            document.getElementById('mb-active-app').textContent = win.title;
+          }
           if (o?.launchTarget) {
             state.pendingExe = o.launchTarget;
             refreshStatus();
           }
         },
-        onClose() {
+        onDestroy() {
           clearInterval(state.pollTimer);
           disconnectWs();
         }

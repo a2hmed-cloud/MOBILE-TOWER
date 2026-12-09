@@ -246,9 +246,118 @@
     setWallpaper(savedWall);
     initDockMagnification();
 
-    document.querySelectorAll('[data-open]').forEach(el => {
-      el.addEventListener('click', () => WM.openApp(el.getAttribute('data-open')));
-    });
+    const baseIconsEl = document.getElementById('desktop-icons');
+    const baseIconsHtml = baseIconsEl ? baseIconsEl.innerHTML : '';
+    let latestDisplayStatus = null;
+    let lastDesktopSig = '';
+
+    function bindStaticDesktopIcons() {
+      document.querySelectorAll('[data-open]').forEach(el => {
+        el.onclick = () => WM.openApp(el.getAttribute('data-open'));
+      });
+    }
+    bindStaticDesktopIcons();
+
+    function desktopFileGlyph(entry) {
+      const lower = (entry.name || '').toLowerCase();
+      if (entry.isDir) return { cls: 'glyph-blue', svg: Icons.icon('folder', 24) };
+      if (lower.endsWith('.exe') || lower.endsWith('.msi') || lower.endsWith('.bat') || lower.endsWith('.cmd')) {
+        return { cls: 'glyph-green', svg: Icons.icon('exe', 24) };
+      }
+      return { cls: 'glyph-slate', svg: Icons.fileIcon(entry.category || 'file', 24) };
+    }
+
+    async function syncDesktopApps(force = false) {
+      try {
+        const [dispSt, filesRes] = await Promise.all([
+          api('/api/display/status').catch(() => null),
+          api('/api/files/list?path=%2Fhome%2Ftower%2FDesktop').catch(() => ({ entries: [] }))
+        ]);
+        if (dispSt) latestDisplayStatus = dispSt;
+        const entries = (filesRes && Array.isArray(filesRes.entries)) ? filesRes.entries : [];
+
+        const sig = JSON.stringify({
+          ff: Boolean(latestDisplayStatus?.firefoxInstalled),
+          vnc: Boolean(latestDisplayStatus?.vncInstalled),
+          wine: Boolean(latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed),
+          files: entries.map(e => `${e.name}:${e.size}:${e.isDir}`)
+        });
+        if (!force && sig === lastDesktopSig) return;
+        lastDesktopSig = sig;
+        if (!baseIconsEl) return;
+
+        baseIconsEl.innerHTML = baseIconsHtml;
+        bindStaticDesktopIcons();
+
+        const appendIcon = ({ label, glyphCls, svgHtml, onClick, onContext }) => {
+          const btn = document.createElement('button');
+          btn.className = 'desktop-icon desktop-icon-dynamic';
+          btn.title = label;
+          btn.innerHTML = `<span class="glyph ${glyphCls}">${svgHtml}</span><span>${escapeHtml(label)}</span>`;
+          btn.onclick = onClick;
+          if (onContext) btn.oncontextmenu = onContext;
+          baseIconsEl.appendChild(btn);
+        };
+
+        if (latestDisplayStatus?.firefoxInstalled) {
+          appendIcon({
+            label: 'Firefox',
+            glyphCls: 'glyph-orange',
+            svgHtml: Icons.icon('browser', 24),
+            onClick: () => WM.openApp('display', { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' })
+          });
+        }
+        if (latestDisplayStatus?.vncInstalled) {
+          appendIcon({
+            label: 'X11 Term',
+            glyphCls: 'glyph-dark',
+            svgHtml: Icons.icon('terminal', 22),
+            onClick: () => WM.openApp('display', { launchTarget: 'xfce4-terminal', appTitle: 'XFCE4 Terminal' })
+          });
+        }
+        if (latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed) {
+          appendIcon({
+            label: 'Wine (.exe)',
+            glyphCls: 'glyph-green',
+            svgHtml: Icons.icon('exe', 24),
+            onClick: () => WM.openApp('display', { launchTarget: 'winefile', appTitle: 'Wine File — Windows (.exe)' })
+          });
+        }
+
+        entries.slice(0, 12).forEach(entry => {
+          const g = desktopFileGlyph(entry);
+          const lower = entry.name.toLowerCase();
+          const isWinRun = !entry.isDir && (lower.endsWith('.exe') || lower.endsWith('.msi') || lower.endsWith('.bat') || lower.endsWith('.cmd'));
+          appendIcon({
+            label: entry.name,
+            glyphCls: g.cls,
+            svgHtml: g.svg,
+            onClick: () => {
+              if (entry.isDir) WM.openApp('files', { path: entry.path });
+              else if (isWinRun) WM.openApp('display', { launchTarget: entry.path, appTitle: entry.name });
+              else if (window.MT.Preview) window.MT.Preview.open(entry.path);
+              else WM.openApp('files', { path: '/home/tower/Desktop' });
+            },
+            onContext: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              contextMenu(e.clientX, e.clientY, [
+                ...(isWinRun ? [{ label: 'Run with Box64 + Wine', action: () => WM.openApp('display', { launchTarget: entry.path, appTitle: entry.name }) }] : []),
+                { label: entry.isDir ? 'Open Folder' : 'Open / Preview', action: () => entry.isDir ? WM.openApp('files', { path: entry.path }) : window.MT.Preview?.open(entry.path) },
+                { label: 'Show in Files', action: () => WM.openApp('files', { path: '/home/tower/Desktop' }) },
+                { sep: true },
+                { label: 'Delete', danger: true, action: async () => {
+                  await api('/api/files/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: entry.path }) });
+                  syncDesktopApps(true);
+                  toast(`Deleted ${entry.name}`);
+                } }
+              ]);
+            }
+          });
+        });
+      } catch (_) {}
+    }
+    window.MT.refreshDesktopApps = () => syncDesktopApps(true);
 
     document.querySelectorAll('.mb-item[data-menu]').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -377,6 +486,9 @@
     async function renderSpotlight(q) {
       const apps = [
         { id: 'display', icon: Icons.icon('desktop', 16), name: 'Linux Display', meta: 'Full X11/XFCE Desktop & Box64+Wine' },
+        ...(latestDisplayStatus?.firefoxInstalled ? [{ id: 'display', opts: { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' }, icon: Icons.icon('browser', 16), name: 'Firefox (Linux X11)', meta: 'Desktop Mozilla Firefox ARM64' }] : []),
+        ...(latestDisplayStatus?.vncInstalled ? [{ id: 'display', opts: { launchTarget: 'xfce4-terminal', appTitle: 'XFCE4 Terminal' }, icon: Icons.icon('terminal', 16), name: 'XFCE4 Terminal', meta: 'Linux Desktop X11 Terminal' }] : []),
+        ...(latestDisplayStatus?.wineInstalled && latestDisplayStatus?.box64Installed ? [{ id: 'display', opts: { launchTarget: 'winefile', appTitle: 'Wine File — Windows (.exe)' }, icon: Icons.icon('exe', 16), name: 'Wine (.exe Runner)', meta: 'Run Windows .exe apps & games via Box64' }] : []),
         { id: 'files', icon: Icons.icon('folder', 16), name: 'Files', meta: 'Linux File Manager & Preview' },
         { id: 'terminal', icon: Icons.icon('terminal', 16), name: 'Terminal', meta: 'Interactive Linux Shell' },
         { id: 'browser', icon: Icons.icon('browser', 16), name: 'Browser', meta: 'Chromium WebView Engine' },
@@ -401,7 +513,7 @@
         const row = document.createElement('button');
         row.className = 'spot-row';
         row.innerHTML = `<span>${a.icon}</span><strong>${escapeHtml(a.name)}</strong><span class="spot-meta">${escapeHtml(a.meta)}</span>`;
-        row.onclick = () => { spotBackdrop.hidden = true; WM.openApp(a.id); };
+        row.onclick = () => { spotBackdrop.hidden = true; WM.openApp(a.id, a.opts || {}); };
         spotResults.appendChild(row);
       });
       files.forEach(f => {
@@ -477,7 +589,8 @@
     }
 
     pollSystemStatus();
-    setInterval(pollSystemStatus, 4500);
+    syncDesktopApps(true);
+    setInterval(() => { pollSystemStatus(); syncDesktopApps(false); }, 4500);
     WM.openApp('files');
   }
 

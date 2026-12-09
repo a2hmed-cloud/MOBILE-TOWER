@@ -22,6 +22,7 @@
             <div class="b-tab-list" style="display:flex;gap:4px"></div>
             <button class="btn-ghost" data-act="new-tab" title="New Tab">${Icons.icon('plus', 14)}</button>
             <span style="flex:1"></span>
+            <button class="btn-secondary" data-act="open-linux-ff" hidden style="padding:3px 9px;font-size:11.5px">${Icons.icon('browser', 13)} Firefox X11</button>
             <span class="browser-engine-tag" style="font-size:11px;color:var(--text-muted);padding-right:8px">Chromium WebView</span>
           </div>
           <div class="browser-toolbar">
@@ -322,7 +323,15 @@
         if (e.key === 'Enter') { e.preventDefault(); sendPageText(true); }
       });
 
+      const linuxFfBtn = container.querySelector('[data-act="open-linux-ff"]');
+      if (linuxFfBtn) {
+        linuxFfBtn.onclick = () => WM.openApp('display', { launchTarget: 'firefox', appTitle: 'Firefox — Linux Desktop' });
+      }
       (async () => {
+        try {
+          const disp = await api('/api/display/status');
+          if (linuxFfBtn && disp?.firefoxInstalled) linuxFfBtn.hidden = false;
+        } catch (_) {}
         await fetchState();
         await syncViewportSize();
         if (opts?.url) await navigateTo(opts.url);
