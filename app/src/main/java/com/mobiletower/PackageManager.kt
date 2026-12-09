@@ -518,9 +518,14 @@ class PackageManager(
                 thread(name = "pkg-install-$packageId") {
                     try {
                         action { msg -> task.message = msg }
-                        val verified = UbuntuDesktopInstaller.isInstalled(dRoot)
+                        val verifyErr = UbuntuDesktopInstaller.verifyDetails(dRoot)
+                        val verified = verifyErr == null
                         task.status = if (verified) "succeeded" else "failed"
-                        task.message = if (verified) "Ubuntu 24.04 ARM64 Desktop Base installed and verified." else "Rootfs extraction finished but marker missing."
+                        task.message = if (verified) {
+                            "Ubuntu 24.04 ARM64 Desktop Base installed and verified."
+                        } else {
+                            "Ubuntu verification failed: $verifyErr"
+                        }
                         NotificationBus.post("Desktop Base", task.message)
                     } catch (e: Exception) {
                         task.status = "failed"

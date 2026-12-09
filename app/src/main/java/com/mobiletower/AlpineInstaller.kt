@@ -108,31 +108,39 @@ object AlpineInstaller {
             progress("Extracting Alpine ARM64 rootfs…")
             if (staging.exists()) staging.deleteRecursively()
             staging.mkdirs()
+            val stagingCanonical = staging.canonicalFile
             var extracted = 0L
             TarArchiveInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(archive)))).use { tar ->
                 while (true) {
-                    val entry = tar.nextTarEntry ?: break
-                    val out = safeChild(staging, entry.name)
+                    val entry = tar.nextEntry ?: break
+                    val out = safeChild(stagingCanonical, entry.name)
                     if (entry.isDirectory) {
                         out.mkdirs()
                     } else if (entry.isSymbolicLink) {
                         val rawTarget = entry.linkName
-                        val targetFile = if (rawTarget.startsWith("/")) {
-                            File(staging, rawTarget.removePrefix("/"))
+                        out.parentFile?.mkdirs()
+                        val parentCanonical = out.parentFile!!.canonicalFile
+                        val candidateTarget = if (rawTarget.startsWith("/")) {
+                            File(stagingCanonical, rawTarget.removePrefix("/"))
                         } else {
-                            File(out.parentFile, rawTarget)
-                        }.canonicalFile
-                        require(targetFile.toPath().startsWith(staging.canonicalFile.toPath())) {
+                            File(parentCanonical, rawTarget)
+                        }
+                        require(candidateTarget.canonicalFile.toPath().startsWith(stagingCanonical.toPath())) {
                             "Archive contains an unsafe symbolic link"
                         }
-                        out.parentFile?.mkdirs()
                         if (out.exists() || out.isSymbolicLink()) out.delete()
-                        val relativeTarget = out.parentFile!!.toPath().relativize(targetFile.toPath())
-                        java.nio.file.Files.createSymbolicLink(out.toPath(), relativeTarget)
+                        val linkTarget = if (!rawTarget.startsWith("/")) {
+                            java.nio.file.Paths.get(rawTarget)
+                        } else {
+                            val logicalAbs = File(stagingCanonical, rawTarget.removePrefix("/")).toPath().normalize()
+                            parentCanonical.toPath().relativize(logicalAbs)
+                        }
+                        java.nio.file.Files.createSymbolicLink(out.toPath(), linkTarget)
                     } else if (entry.isFile) {
                         extracted += entry.size
                         require(extracted <= MAX_EXTRACTED) { "Linux filesystem exceeded safety limit" }
                         out.parentFile?.mkdirs()
+                        if (out.isSymbolicLink()) out.delete()
                         FileOutputStream(out).use { output -> tar.copyTo(output) }
                         if (entry.mode and 0b001001001 != 0) out.setExecutable(true, false)
                     }

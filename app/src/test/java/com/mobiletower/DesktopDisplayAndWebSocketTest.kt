@@ -1,8 +1,11 @@
 package com.mobiletower
 
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -12,6 +15,9 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.util.zip.GZIPOutputStream
 
 class DesktopDisplayAndWebSocketTest {
 
@@ -117,5 +123,53 @@ class DesktopDisplayAndWebSocketTest {
         assertTrue(cmd.contains("setup.exe"))
         val msiCmd = DesktopDisplayManager.buildWindowsLaunchCommand("/home/tower/Downloads/app.msi")
         assertTrue(msiCmd.startsWith("wine msiexec /i "))
+    }
+
+    @Test
+    fun `extracts Ubuntu merged-usr symlinks cleanly through symlinked Android filesDir without embedding staging path`() {
+        val realDataDir = tempFolder.newFolder("data-data-app")
+        val symlinkUserZero = File(tempFolder.root, "data-user-0-app")
+        Files.createSymbolicLink(symlinkUserZero.toPath(), realDataDir.toPath())
+
+        val tarGz = tempFolder.newFile("ubuntu-sample.tar.gz")
+        TarArchiveOutputStream(GZIPOutputStream(FileOutputStream(tarGz))).use { tar ->
+            // 1. Merged-/usr symlink: bin -> usr/bin (before usr/bin exists!)
+            tar.putArchiveEntry(TarArchiveEntry("bin", TarArchiveEntry.LF_SYMLINK).apply { linkName = "usr/bin" })
+            tar.closeArchiveEntry()
+
+            // 2. Real binaries usr/bin/apt-get, usr/bin/dash, usr/bin/mawk
+            val payload = "#!/bin/sh\necho ok\n".toByteArray()
+            for (path in listOf("usr/bin/apt-get", "usr/bin/dash", "usr/bin/mawk")) {
+                tar.putArchiveEntry(TarArchiveEntry(path).apply { size = payload.size.toLong(); mode = 0b111101101 })
+                tar.write(payload)
+                tar.closeArchiveEntry()
+            }
+
+            // 3. Relative symlink usr/bin/sh -> dash
+            tar.putArchiveEntry(TarArchiveEntry("usr/bin/sh", TarArchiveEntry.LF_SYMLINK).apply { linkName = "dash" })
+            tar.closeArchiveEntry()
+
+            // 4. Absolute symlink etc/alternatives/awk -> /usr/bin/mawk
+            tar.putArchiveEntry(TarArchiveEntry("etc/alternatives/awk", TarArchiveEntry.LF_SYMLINK).apply { linkName = "/usr/bin/mawk" })
+            tar.closeArchiveEntry()
+        }
+
+        val stagingViaSymlink = File(symlinkUserZero, "desktop-rootfs-staging")
+        val finalRootViaSymlink = File(symlinkUserZero, "desktop-rootfs")
+
+        UbuntuDesktopInstaller.extractTarGzRootfs(tarGz, stagingViaSymlink, "ubuntu-base-24.04.5-base-arm64")
+        assertTrue(stagingViaSymlink.renameTo(finalRootViaSymlink))
+
+        assertNull(UbuntuDesktopInstaller.verifyDetails(finalRootViaSymlink))
+        assertTrue(UbuntuDesktopInstaller.isInstalled(finalRootViaSymlink))
+        assertTrue(File(finalRootViaSymlink, "bin/sh").exists())
+        assertTrue(File(finalRootViaSymlink, "usr/bin/sh").exists())
+
+        val shTarget = Files.readSymbolicLink(File(finalRootViaSymlink, "usr/bin/sh").toPath()).toString()
+        assertEquals("dash", shTarget)
+
+        val awkTarget = Files.readSymbolicLink(File(finalRootViaSymlink, "etc/alternatives/awk").toPath()).toString()
+        assertFalse("Absolute rootfs symlink must never leak staging path: $awkTarget", awkTarget.contains("staging"))
+        assertTrue(File(finalRootViaSymlink, "etc/alternatives/awk").exists())
     }
 }

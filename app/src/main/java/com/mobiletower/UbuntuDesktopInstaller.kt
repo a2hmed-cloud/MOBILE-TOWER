@@ -19,10 +19,24 @@ object UbuntuDesktopInstaller {
 
     fun rootfsDir(context: Context): File = File(context.filesDir, "desktop-rootfs")
 
-    fun isInstalled(rootfsDir: File): Boolean =
-        File(rootfsDir, ".mobile-tower-ubuntu-installed").isFile &&
-            File(rootfsDir, "usr/bin/apt-get").exists() &&
-            (File(rootfsDir, "bin/sh").exists() || File(rootfsDir, "usr/bin/sh").exists())
+    fun verifyDetails(rootfsDir: File): String? {
+        if (!File(rootfsDir, ".mobile-tower-ubuntu-installed").isFile) {
+            return "Marker .mobile-tower-ubuntu-installed missing under ${rootfsDir.name}"
+        }
+        if (!File(rootfsDir, "usr/bin/apt-get").exists()) {
+            return "usr/bin/apt-get missing inside extracted Ubuntu rootfs"
+        }
+        val hasShell = File(rootfsDir, "usr/bin/dash").exists() ||
+            File(rootfsDir, "usr/bin/bash").exists() ||
+            File(rootfsDir, "bin/sh").exists() ||
+            File(rootfsDir, "usr/bin/sh").exists()
+        if (!hasShell) {
+            return "Shell binary (/bin/sh or /usr/bin/dash) missing inside extracted Ubuntu rootfs"
+        }
+        return null
+    }
+
+    fun isInstalled(rootfsDir: File): Boolean = verifyDetails(rootfsDir) == null
 
     fun isInstalled(context: Context): Boolean = isInstalled(rootfsDir(context))
 
@@ -45,6 +59,75 @@ object UbuntuDesktopInstaller {
             .toList()
         require(candidates.isNotEmpty()) { "Could not locate Ubuntu 24.04 ARM64 base tarball in SHA256SUMS" }
         return candidates.maxByOrNull { it.first }!!
+    }
+
+    fun extractTarGzRootfs(archive: File, stagingDir: File, markerVersion: String) {
+        if (stagingDir.exists()) stagingDir.deleteRecursively()
+        stagingDir.mkdirs()
+        val stagingCanonical = stagingDir.canonicalFile
+
+        var extractedBytes = 0L
+        val deferredHardLinks = mutableListOf<Pair<File, String>>()
+
+        TarArchiveInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(archive)))).use { tar ->
+            while (true) {
+                val entry = tar.nextEntry ?: break
+                val out = safeChild(stagingCanonical, entry.name)
+                when {
+                    entry.isDirectory -> out.mkdirs()
+                    entry.isSymbolicLink -> {
+                        val rawTarget = entry.linkName
+                        out.parentFile?.mkdirs()
+                        val parentCanonical = out.parentFile!!.canonicalFile
+                        val candidateTarget = if (rawTarget.startsWith("/")) {
+                            File(stagingCanonical, rawTarget.removePrefix("/"))
+                        } else {
+                            File(parentCanonical, rawTarget)
+                        }
+                        require(candidateTarget.canonicalFile.toPath().startsWith(stagingCanonical.toPath())) {
+                            "Archive contains an unsafe symlink: $rawTarget"
+                        }
+                        if (out.exists() || Files.isSymbolicLink(out.toPath())) out.delete()
+                        val linkTarget = if (!rawTarget.startsWith("/")) {
+                            java.nio.file.Paths.get(rawTarget)
+                        } else {
+                            val logicalAbs = File(stagingCanonical, rawTarget.removePrefix("/")).toPath().normalize()
+                            parentCanonical.toPath().relativize(logicalAbs)
+                        }
+                        Files.createSymbolicLink(out.toPath(), linkTarget)
+                    }
+                    entry.isLink -> {
+                        deferredHardLinks.add(out to entry.linkName)
+                    }
+                    entry.isFile -> {
+                        extractedBytes += entry.size
+                        require(extractedBytes <= MAX_EXTRACTED) { "Ubuntu rootfs exceeded extraction safety limit" }
+                        out.parentFile?.mkdirs()
+                        if (Files.isSymbolicLink(out.toPath())) out.delete()
+                        FileOutputStream(out).use { output -> tar.copyTo(output) }
+                        if (entry.mode and 0b001001001 != 0) out.setExecutable(true, false)
+                    }
+                }
+            }
+        }
+
+        // Materialize GNU tar hardlinks safely (copying if hardlink is restricted on Android fs)
+        for ((linkDest, targetName) in deferredHardLinks) {
+            val linkSource = safeChild(stagingCanonical, targetName.removePrefix("./").removePrefix("/"))
+            if (linkSource.exists()) {
+                linkDest.parentFile?.mkdirs()
+                if (linkDest.exists() || Files.isSymbolicLink(linkDest.toPath())) linkDest.delete()
+                try {
+                    Files.createLink(linkDest.toPath(), linkSource.toPath())
+                } catch (_: Exception) {
+                    linkSource.copyTo(linkDest, overwrite = true)
+                    if (linkSource.canExecute()) linkDest.setExecutable(true, false)
+                }
+            }
+        }
+
+        configureContainerEnvironment(stagingCanonical)
+        File(stagingCanonical, ".mobile-tower-ubuntu-installed").writeText(markerVersion)
     }
 
     fun install(context: Context, progress: (String) -> Unit) {
@@ -92,67 +175,13 @@ object UbuntuDesktopInstaller {
             require(actualSha == expectedSha) { "Ubuntu SHA-256 checksum mismatch" }
 
             progress("Extracting Ubuntu 24.04 ARM64 rootfs…")
-            if (staging.exists()) staging.deleteRecursively()
-            staging.mkdirs()
-
-            var extractedBytes = 0L
-            val deferredHardLinks = mutableListOf<Pair<File, String>>()
-
-            TarArchiveInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(archive)))).use { tar ->
-                while (true) {
-                    val entry = tar.nextEntry ?: break
-                    val out = safeChild(staging, entry.name)
-                    when {
-                        entry.isDirectory -> out.mkdirs()
-                        entry.isSymbolicLink -> {
-                            val rawTarget = entry.linkName
-                            val targetFile = if (rawTarget.startsWith("/")) {
-                                File(staging, rawTarget.removePrefix("/"))
-                            } else {
-                                File(out.parentFile, rawTarget)
-                            }.canonicalFile
-                            require(targetFile.toPath().startsWith(staging.canonicalFile.toPath())) {
-                                "Archive contains an unsafe symlink: $rawTarget"
-                            }
-                            out.parentFile?.mkdirs()
-                            if (out.exists() || Files.isSymbolicLink(out.toPath())) out.delete()
-                            val relTarget = out.parentFile!!.toPath().relativize(targetFile.toPath())
-                            Files.createSymbolicLink(out.toPath(), relTarget)
-                        }
-                        entry.isLink -> {
-                            deferredHardLinks.add(out to entry.linkName)
-                        }
-                        entry.isFile -> {
-                            extractedBytes += entry.size
-                            require(extractedBytes <= MAX_EXTRACTED) { "Ubuntu rootfs exceeded extraction safety limit" }
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { output -> tar.copyTo(output) }
-                            if (entry.mode and 0b001001001 != 0) out.setExecutable(true, false)
-                        }
-                    }
-                }
-            }
-
-            // Materialize GNU tar hardlinks safely (copying if hardlink is restricted on Android fs)
-            for ((linkDest, targetName) in deferredHardLinks) {
-                val linkSource = safeChild(staging, targetName.removePrefix("./").removePrefix("/"))
-                if (linkSource.exists()) {
-                    linkDest.parentFile?.mkdirs()
-                    if (linkDest.exists()) linkDest.delete()
-                    try {
-                        Files.createLink(linkDest.toPath(), linkSource.toPath())
-                    } catch (_: Exception) {
-                        linkSource.copyTo(linkDest, overwrite = true)
-                        if (linkSource.canExecute()) linkDest.setExecutable(true, false)
-                    }
-                }
-            }
-
-            configureContainerEnvironment(staging)
-            File(staging, ".mobile-tower-ubuntu-installed").writeText(archiveName.removeSuffix(".tar.gz"))
+            extractTarGzRootfs(archive, staging, archiveName.removeSuffix(".tar.gz"))
 
             if (root.exists()) root.deleteRecursively()
             check(staging.renameTo(root)) { "Could not finalize Ubuntu Desktop rootfs" }
+            val verifyErr = verifyDetails(root)
+            require(verifyErr == null) { verifyErr ?: "Ubuntu verification failed" }
+
             AlpineInstaller.ensureWorkspaceDirs(context)
             progress("Ubuntu 24.04 ARM64 Desktop Base installed.")
         } finally {
