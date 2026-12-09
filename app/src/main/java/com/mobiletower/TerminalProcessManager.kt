@@ -1,6 +1,8 @@
 package com.mobiletower
 
+import java.io.BufferedWriter
 import java.io.File
+import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -9,17 +11,23 @@ data class TerminalSession(
     val id: String,
     var title: String,
     var cwd: String,
+    var shellName: String,
     val createdAt: Long = System.currentTimeMillis(),
     val history: MutableList<String> = mutableListOf(),
     @Volatile var activeProcess: Process? = null,
-    val cancelFlag: AtomicBoolean = AtomicBoolean(false)
+    val cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    // Persistent interactive shell fields
+    @Volatile var shellProcess: Process? = null,
+    @Volatile var shellWriter: BufferedWriter? = null,
+    val outputBuffer: StringBuilder = StringBuilder(),
+    var baseOffset: Int = 0
 )
 
 data class TerminalExecResponse(
     val sessionId: String,
     val cwd: String,
+    val shellName: String,
     val command: String,
-    val translatedCommand: String,
     val exitCode: Int,
     val stdout: String,
     val stderr: String,
@@ -29,35 +37,63 @@ data class TerminalExecResponse(
     val mode: RuntimeMode
 )
 
+data class TerminalStreamChunk(
+    val sessionId: String,
+    val shellName: String,
+    val alive: Boolean,
+    val offset: Int,
+    val nextOffset: Int,
+    val data: String
+)
+
 class TerminalProcessManager(
     private val runtime: LinuxRuntimeManager,
     private val rootfsDir: File
 ) {
+    companion object {
+        private const val MAX_SCROLLBACK_CHARS = 256 * 1024
+    }
+
     private val sessions = ConcurrentHashMap<String, TerminalSession>()
 
     private val commonCommands = listOf(
         "pwd", "ls", "ls -la", "cd", "mkdir", "touch", "cp", "mv", "rm",
         "cat", "grep", "find", "ps", "df -h", "free", "uname -a", "whoami",
-        "id", "echo", "head", "tail", "wc", "sort", "uniq", "chmod", "clear", "help",
-        "Get-Location", "Get-ChildItem", "Set-Location", "New-Item",
-        "Copy-Item", "Move-Item", "Remove-Item", "Get-Content", "Select-String", "Get-Process"
+        "id", "echo", "head", "tail", "wc", "sort", "uniq", "chmod", "apk", "clear", "help"
     )
 
     fun listSessions(): List<TerminalSession> {
-        if (sessions.isEmpty()) createSession("Session 1")
+        if (sessions.isEmpty()) createSession("Terminal 1")
         return sessions.values.sortedBy { it.createdAt }
     }
 
-    fun createSession(title: String? = null, initialCwd: String = "/home/tower"): TerminalSession {
+    fun createSession(
+        title: String? = null,
+        initialCwd: String = "/home/tower",
+        shellPreference: String = "auto",
+        startInteractive: Boolean = false
+    ): TerminalSession {
         val safeCwd = normalizeVirtualPath(initialCwd)
         val id = "term-" + UUID.randomUUID().toString().take(8)
         val count = sessions.size + 1
+        val st = runtime.status()
+        val chosenLabel = when {
+            shellPreference == "pwsh" && st.powerShellInstalled -> "pwsh"
+            shellPreference == "pwsh" && !st.powerShellInstalled ->
+                throw IllegalStateException("PowerShell (pwsh) is not installed.")
+            else -> st.defaultShellName
+        }
+
         val session = TerminalSession(
             id = id,
-            title = title?.takeIf { it.isNotBlank() } ?: "Shell $count",
-            cwd = safeCwd
+            title = title?.takeIf { it.isNotBlank() } ?: "Terminal $count",
+            cwd = safeCwd,
+            shellName = chosenLabel
         )
         sessions[id] = session
+        if (startInteractive) {
+            ensureInteractiveShell(session, shellPreference)
+        }
         return session
     }
 
@@ -71,7 +107,9 @@ class TerminalProcessManager(
     fun closeSession(sessionId: String): Boolean {
         val removed = sessions.remove(sessionId) ?: return false
         removed.cancelFlag.set(true)
-        removed.activeProcess?.destroyForcibly()
+        try { removed.activeProcess?.destroyForcibly() } catch (_: Exception) {}
+        try { removed.shellWriter?.close() } catch (_: Exception) {}
+        try { removed.shellProcess?.destroyForcibly() } catch (_: Exception) {}
         return true
     }
 
@@ -79,20 +117,108 @@ class TerminalProcessManager(
         val session = sessions[sessionId] ?: return false
         session.cancelFlag.set(true)
         session.activeProcess?.destroyForcibly()
+        session.shellProcess?.let { proc ->
+            if (proc.isAlive) {
+                try {
+                    session.shellWriter?.write("\u0003")
+                    session.shellWriter?.flush()
+                } catch (_: Exception) {}
+            }
+        }
         return true
+    }
+
+    fun ensureInteractiveShell(session: TerminalSession, shellPreference: String = "auto") {
+        val existing = session.shellProcess
+        if (existing != null && existing.isAlive) return
+
+        val (proc, shellLabel) = runtime.spawnInteractiveShell(session.cwd, shellPreference)
+        session.shellProcess = proc
+        session.shellName = shellLabel
+        session.shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+
+        Thread({
+            val buf = CharArray(4096)
+            try {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val read = reader.read(buf)
+                        if (read < 0) break
+                        appendScrollback(session, String(buf, 0, read))
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                val exit = try { proc.waitFor() } catch (_: Exception) { -1 }
+                appendScrollback(session, "\n[shell exited with status $exit]\n")
+            }
+        }, "mt-shell-reader-${session.id}").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun writeInteractiveInput(sessionId: String?, text: String): TerminalSession {
+        val session = getOrCreateSession(sessionId)
+        ensureInteractiveShell(session)
+        val writer = session.shellWriter ?: throw IllegalStateException("Shell stdin unavailable")
+        synchronized(writer) {
+            writer.write(text)
+            writer.flush()
+        }
+        return session
+    }
+
+    fun readInteractiveOutput(sessionId: String?, sinceOffset: Int): TerminalStreamChunk {
+        val session = getOrCreateSession(sessionId)
+        synchronized(session.outputBuffer) {
+            val totalEnd = session.baseOffset + session.outputBuffer.length
+            val safeSince = sinceOffset.coerceIn(session.baseOffset, totalEnd)
+            val startIdx = safeSince - session.baseOffset
+            val chunk = session.outputBuffer.substring(startIdx)
+            return TerminalStreamChunk(
+                sessionId = session.id,
+                shellName = session.shellName,
+                alive = session.shellProcess?.isAlive == true,
+                offset = safeSince,
+                nextOffset = totalEnd,
+                data = chunk
+            )
+        }
+    }
+
+    fun signalSession(sessionId: String?, signal: String): Boolean {
+        val session = getOrCreateSession(sessionId)
+        return when (signal.uppercase()) {
+            "SIGINT" -> {
+                terminateRunningCommand(session.id)
+                true
+            }
+            "SIGKILL", "RESTART" -> {
+                try { session.shellWriter?.close() } catch (_: Exception) {}
+                try { session.shellProcess?.destroyForcibly() } catch (_: Exception) {}
+                session.shellProcess = null
+                session.shellWriter = null
+                if (signal.uppercase() == "RESTART") ensureInteractiveShell(session)
+                true
+            }
+            else -> false
+        }
     }
 
     fun execute(sessionId: String?, rawCommand: String, timeoutMs: Long = 20_000L): TerminalExecResponse {
         val session = getOrCreateSession(sessionId)
         val trimmed = rawCommand.trim()
-        val mode = runtime.status().mode
+        val st = runtime.status()
+        val mode = st.mode
+        session.shellName = st.defaultShellName
 
         if (trimmed.isEmpty()) {
             return TerminalExecResponse(
                 sessionId = session.id,
                 cwd = session.cwd,
+                shellName = session.shellName,
                 command = rawCommand,
-                translatedCommand = "",
                 exitCode = 0,
                 stdout = "",
                 stderr = "",
@@ -110,21 +236,23 @@ class TerminalProcessManager(
             }
         }
 
-        // Handle built-in shell help honestly
-        if (trimmed == "help" || trimmed == "Get-Help") {
-            val psStatus = if (runtime.isPowerShellInstalled()) "pwsh installed" else "pwsh not installed (PowerShell-inspired Linux shell wrapper)"
+        if (trimmed == "help") {
+            val pwshLine = if (st.powerShellInstalled) {
+                "PowerShell (pwsh): installed (select pwsh tab to launch)"
+            } else {
+                "PowerShell (pwsh): not installed (defaulting to ${st.defaultShellName})"
+            }
             return TerminalExecResponse(
                 sessionId = session.id,
                 cwd = session.cwd,
+                shellName = session.shellName,
                 command = trimmed,
-                translatedCommand = trimmed,
                 exitCode = 0,
                 stdout = buildString {
-                    appendLine("MOBILE TOWER Terminal · ${runtime.status().mode.label}")
-                    appendLine("PowerShell status: $psStatus")
-                    appendLine()
-                    appendLine("Supported Linux commands: pwd, ls, cd, mkdir, touch, cp, mv, rm, cat, grep, find, ps, df, free, uname, echo, env")
-                    appendLine("PowerShell-style aliases: Get-Location (pwd), Get-ChildItem (ls -la), Set-Location (cd), New-Item (touch), Copy-Item (cp), Move-Item (mv), Remove-Item (rm), Get-Content (cat), Select-String (grep), Get-Process (ps)")
+                    appendLine("MOBILE TOWER Terminal · ${st.mode.label} (${st.defaultShellName})")
+                    appendLine(pwshLine)
+                    appendLine("Commands run directly on the Linux host inside ${session.cwd}.")
+                    appendLine("Shortcuts: Tab (autocomplete), Up/Down (history), Ctrl+L (clear), Ctrl+C (stop)")
                 },
                 stderr = "",
                 timedOut = false,
@@ -134,19 +262,16 @@ class TerminalProcessManager(
             )
         }
 
-        val translated = translatePowerShellAlias(trimmed)
-
-        // Handle standalone `cd` or `cd <target>`
-        if (translated == "cd" || translated.startsWith("cd ")) {
-            val targetArg = if (translated == "cd") "/home/tower" else translated.removePrefix("cd").trim()
+        if (trimmed == "cd" || trimmed.startsWith("cd ")) {
+            val targetArg = if (trimmed == "cd") "/home/tower" else trimmed.removePrefix("cd").trim()
             val resolved = resolveTargetDir(session.cwd, targetArg)
             return if (resolved != null) {
                 session.cwd = resolved
                 TerminalExecResponse(
                     sessionId = session.id,
                     cwd = session.cwd,
+                    shellName = session.shellName,
                     command = trimmed,
-                    translatedCommand = translated,
                     exitCode = 0,
                     stdout = "",
                     stderr = "",
@@ -159,8 +284,8 @@ class TerminalProcessManager(
                 TerminalExecResponse(
                     sessionId = session.id,
                     cwd = session.cwd,
+                    shellName = session.shellName,
                     command = trimmed,
-                    translatedCommand = translated,
                     exitCode = 1,
                     stdout = "",
                     stderr = "cd: no such directory inside workspace: $targetArg",
@@ -172,8 +297,11 @@ class TerminalProcessManager(
             }
         }
 
-        // Rewrite `free` cleanly if on Android host shell where `free` might not exist or needs /proc/meminfo
-        val effectiveCmd = prepareSafeCommand(translated, session.cwd, mode)
+        val effectiveCmd = if (mode == RuntimeMode.ANDROID_SH && trimmed == "pwd") {
+            "printf '%s\\n' '${session.cwd}'"
+        } else {
+            trimmed
+        }
 
         session.cancelFlag.set(false)
         val result = runtime.executeCommand(
@@ -188,8 +316,8 @@ class TerminalProcessManager(
         return TerminalExecResponse(
             sessionId = session.id,
             cwd = session.cwd,
+            shellName = session.shellName,
             command = trimmed,
-            translatedCommand = translated,
             exitCode = result.exitCode,
             stdout = rewriteHostPathsInOutput(result.stdout, mode),
             stderr = rewriteHostPathsInOutput(result.stderr, mode),
@@ -205,7 +333,6 @@ class TerminalProcessManager(
         val trimmed = prefix.trimStart()
         val parts = trimmed.split(Regex("\\s+"))
 
-        // If completing the first token (command name)
         if (parts.size <= 1 && !trimmed.contains('/')) {
             val token = parts.firstOrNull().orEmpty()
             val binDirs = listOf(
@@ -220,7 +347,6 @@ class TerminalProcessManager(
             return all.filter { it.startsWith(token, ignoreCase = true) }.sorted().take(20)
         }
 
-        // Complete files/directories in session.cwd
         val lastToken = if (prefix.endsWith(" ")) "" else parts.lastOrNull().orEmpty()
         val dirPrefix = if (lastToken.contains('/')) lastToken.substringBeforeLast('/') + "/" else ""
         val namePrefix = if (lastToken.contains('/')) lastToken.substringAfterLast('/') else lastToken
@@ -237,34 +363,15 @@ class TerminalProcessManager(
             .take(25)
     }
 
-    private fun translatePowerShellAlias(cmd: String): String {
-        val parts = cmd.split(Regex("\\s+"), limit = 2)
-        val head = parts[0]
-        val rest = parts.getOrElse(1) { "" }
-        val mapped = when (head.lowercase()) {
-            "get-location", "gl" -> "pwd"
-            "get-childitem", "gci", "dir" -> if (rest.isEmpty()) "ls -la" else "ls -la $rest"
-            "set-location", "sl" -> if (rest.isEmpty()) "cd" else "cd $rest"
-            "new-item", "ni" -> if (rest.isEmpty()) "touch" else "touch $rest"
-            "copy-item", "cpi" -> if (rest.isEmpty()) "cp" else "cp $rest"
-            "move-item", "mi" -> if (rest.isEmpty()) "mv" else "mv $rest"
-            "remove-item", "ri" -> if (rest.isEmpty()) "rm" else "rm -r $rest"
-            "get-content", "gc" -> if (rest.isEmpty()) "cat" else "cat $rest"
-            "select-string", "sls" -> if (rest.isEmpty()) "grep" else "grep $rest"
-            "get-process", "gps" -> if (rest.isEmpty()) "ps" else "ps $rest"
-            else -> return cmd
-        }
-        return mapped
-    }
-
-    private fun prepareSafeCommand(cmd: String, cwd: String, mode: RuntimeMode): String {
-        if (mode == RuntimeMode.ANDROID_SH) {
-            // In Android host shell mode, map `pwd` to virtual cwd and `free` safely if toybox lacks it
-            if (cmd == "pwd") {
-                return "printf '%s\\n' '$cwd'"
+    private fun appendScrollback(session: TerminalSession, text: String) {
+        synchronized(session.outputBuffer) {
+            session.outputBuffer.append(text)
+            if (session.outputBuffer.length > MAX_SCROLLBACK_CHARS) {
+                val trimCount = session.outputBuffer.length - MAX_SCROLLBACK_CHARS
+                session.outputBuffer.delete(0, trimCount)
+                session.baseOffset += trimCount
             }
         }
-        return cmd
     }
 
     private fun rewriteHostPathsInOutput(text: String, mode: RuntimeMode): String {

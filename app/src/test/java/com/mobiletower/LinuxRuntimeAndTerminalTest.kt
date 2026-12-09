@@ -53,13 +53,13 @@ class LinuxRuntimeAndTerminalTest {
     }
 
     @Test
-    fun `terminal tracks sessions, cd, PowerShell aliases, and autocomplete`() {
+    fun `terminal tracks sessions, cd, pwd, autocomplete, and refuses pwsh when missing`() {
         val s1 = terminal.createSession("Work", "/home/tower")
-        val cdRes = terminal.execute(s1.id, "Set-Location docs")
+        val cdRes = terminal.execute(s1.id, "cd docs")
         assertEquals(0, cdRes.exitCode)
         assertEquals("/home/tower/docs", cdRes.cwd)
 
-        val pwdRes = terminal.execute(s1.id, "Get-Location")
+        val pwdRes = terminal.execute(s1.id, "pwd")
         assertEquals("/home/tower/docs", pwdRes.stdout.trim())
 
         val badCd = terminal.execute(s1.id, "cd /nonexistent_dir_xyz")
@@ -67,11 +67,36 @@ class LinuxRuntimeAndTerminalTest {
         assertFalse(badCd.stderr.isBlank())
 
         val completions = terminal.suggestCompletions(s1.id, "cat ")
-        assertTrue(completions.isEmpty()) // inside docs (empty)
+        assertTrue(completions.isEmpty())
 
         terminal.execute(s1.id, "cd /home/tower")
         val rootCompletions = terminal.suggestCompletions(s1.id, "cat no")
         assertTrue(rootCompletions.contains("notes.md"))
+
+        var pwshThrew = false
+        try {
+            terminal.createSession("PowerShell", "/home/tower", shellPreference = "pwsh")
+        } catch (_: IllegalStateException) {
+            pwshThrew = true
+        }
+        assertTrue("Must refuse pwsh session unless binary is actually installed", pwshThrew)
+    }
+
+    @Test
+    fun `interactive shell streams real stdin and stdout`() {
+        val session = terminal.createSession("Interactive", "/home/tower", startInteractive = true)
+        terminal.writeInteractiveInput(session.id, "echo STREAM_OK_123\n")
+        var collected = ""
+        val deadline = System.currentTimeMillis() + 3000L
+        var offset = 0
+        while (System.currentTimeMillis() < deadline && !collected.contains("STREAM_OK_123")) {
+            val chunk = terminal.readInteractiveOutput(session.id, offset)
+            offset = chunk.nextOffset
+            collected += chunk.data
+            if (!collected.contains("STREAM_OK_123")) Thread.sleep(50)
+        }
+        assertTrue("Expected interactive output, got: $collected", collected.contains("STREAM_OK_123"))
+        assertTrue(terminal.closeSession(session.id))
     }
 
     @Test

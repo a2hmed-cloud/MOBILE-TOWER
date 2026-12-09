@@ -157,8 +157,7 @@ export PKG_CONFIG_PATH="$TALLOC_PREFIX/lib/pkgconfig"
 export PROOT_UNBUNDLE_LOADER="/data/local/tmp/proot-loader"
 # PRoot includes talloc headers from the isolated cross-build prefix.
 export CPPFLAGS="-DARG_MAX=131072 -I$TALLOC_PREFIX/include"
-export CFLAGS="${CFLAGS:-} -I$TALLOC_PREFIX/include"
-export CFLAGS="-O2"
+export CFLAGS="-O2 -I$TALLOC_PREFIX/include"
 # Make the freshly built static talloc archive visible to every PRoot link step.
 export LDFLAGS="-L$TALLOC_PREFIX/lib -Wl,-z,noexecstack"
 export LIBRARY_PATH="$TALLOC_PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"

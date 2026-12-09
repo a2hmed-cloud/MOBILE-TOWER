@@ -47,6 +47,9 @@ class LocalHostService : Service() {
     private lateinit var runtimeManager: LinuxRuntimeManager
     private lateinit var filesystemHandler: FilesystemApiHandler
     private lateinit var terminalManager: TerminalProcessManager
+    private lateinit var packageManager: PackageManager
+    private lateinit var downloadManager: DownloadManager
+    private lateinit var displayManager: DesktopDisplayManager
 
     override fun onCreate() {
         super.onCreate()
@@ -55,10 +58,19 @@ class LocalHostService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         AlpineInstaller.ensureWorkspaceDirs(this)
+        File(AlpineInstaller.homeDir(this), "Apps").mkdirs()
         BrowserEngineManager.init(this)
         runtimeManager = LinuxRuntimeManager.fromContext(this)
         filesystemHandler = FilesystemApiHandler(AlpineInstaller.rootfsDir(this))
         terminalManager = TerminalProcessManager(runtimeManager, AlpineInstaller.rootfsDir(this))
+        packageManager = PackageManager.fromContext(this)
+        downloadManager = DownloadManager.fromContext(this, filesystemHandler)
+        displayManager = DesktopDisplayManager.fromContext(this, runtimeManager)
+        BrowserEngineManager.setDownloadDelegate { url, filename, ua ->
+            runCatching {
+                downloadManager.startDownload(url, "/home/tower/Downloads", filename, null, ua)
+            }
+        }
         refreshHostRuntimeState()
     }
 
@@ -117,10 +129,23 @@ class LocalHostService : Service() {
 
     private fun handleClient(client: Socket) {
         client.use { socket ->
+            val bufferedIn = java.io.BufferedInputStream(socket.getInputStream(), 16384)
             val out = socket.getOutputStream()
             try {
                 socket.soTimeout = 15_000
-                val req = HttpProtocol.readRequest(socket.getInputStream()) ?: return
+                val req = HttpProtocol.readRequest(bufferedIn) ?: return
+
+                // Authenticated WebSocket RFB/VNC tunnel
+                if (req.path == "/ws/vnc" && WebSocketVncBridge.isWebSocketUpgrade(req.headers)) {
+                    val token = authManager.extractTokenFromRequest(req.headers)
+                        ?: req.queryParams["token"]
+                    if (!authManager.isValidToken(token)) {
+                        HttpProtocol.sendError(out, "401 Unauthorized", "Pairing authentication required")
+                        return
+                    }
+                    WebSocketVncBridge.bridge(socket, bufferedIn, out, req.headers)
+                    return
+                }
 
                 // Public pairing / static login routes
                 if (req.path == "/api/auth/pair" && req.method == "POST") {
@@ -228,6 +253,11 @@ class LocalHostService : Service() {
                 val memInfo = ActivityManager.MemoryInfo()
                 am.getMemoryInfo(memInfo)
                 val rootDir = AlpineInstaller.rootfsDir(this)
+                val wineInstalled = displayManager.isWineInstalled() ||
+                    File(rootDir, "usr/bin/wine").exists() ||
+                    File(rootDir, "usr/bin/wine64").exists()
+                val qemuX64Installed = File(rootDir, "usr/bin/qemu-x86_64").exists()
+                val box64Installed = displayManager.isBox64Installed()
 
                 val json = JSONObject()
                     .put("hostName", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -240,7 +270,9 @@ class LocalHostService : Service() {
                     .put("storageFreeBytes", rootDir.usableSpace)
                     .put("installingLinux", HostState.installingLinux.value)
                     .put("installStatusMessage", HostState.message.value)
+                    .put("wizardCompleted", packageManager.isWizardCompleted())
                     .put("notifications", NotificationBus.listJson())
+                    .put("desktopDisplay", displayManager.statusJson())
                     .put(
                         "runtime",
                         JSONObject()
@@ -250,12 +282,59 @@ class LocalHostService : Service() {
                             .put("prootLoaderBundled", rt.prootLoaderBundled)
                             .put("alpineInstalled", rt.alpineInstalled)
                             .put("alpineVersion", rt.alpineVersion ?: JSONObject.NULL)
+                            .put("ubuntuInstalled", displayManager.isUbuntuInstalled())
+                            .put("bashInstalled", rt.bashInstalled)
                             .put("powerShellInstalled", rt.powerShellInstalled)
+                            .put("defaultShellName", rt.defaultShellName)
+                            .put("wineInstalled", wineInstalled)
+                            .put("box64Installed", box64Installed)
+                            .put("qemuX64Installed", qemuX64Installed)
                             .put("shellPath", rt.shellPath)
                             .put("abis", JSONArray(rt.deviceAbis))
                             .put("details", rt.details)
                     )
                 HttpProtocol.sendJson(out, "200 OK", json)
+            }
+
+            req.path == "/api/system/metrics" && req.method == "GET" -> {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(memInfo)
+                val rootDir = AlpineInstaller.rootfsDir(this)
+                val rt = runtimeManager.status()
+                val jvm = Runtime.getRuntime()
+                val loadAvg = runCatching {
+                    File("/proc/loadavg").takeIf { it.canRead() }?.readText()?.trim()
+                }.getOrNull() ?: "Unavailable on Android SELinux"
+                val termsArr = JSONArray().apply {
+                    terminalManager.listSessions().forEach { s ->
+                        put(
+                            JSONObject()
+                                .put("id", s.id)
+                                .put("title", s.title)
+                                .put("shellName", s.shellName)
+                                .put("cwd", s.cwd)
+                                .put("commandRunning", s.activeProcess?.isAlive == true)
+                                .put("shellAlive", s.shellProcess?.isAlive == true)
+                        )
+                    }
+                }
+                val metrics = JSONObject()
+                    .put("cpuCores", jvm.availableProcessors())
+                    .put("loadAvg", loadAvg)
+                    .put("uptimeMs", System.currentTimeMillis() - startedAt)
+                    .put("memoryTotalBytes", memInfo.totalMem)
+                    .put("memoryAvailBytes", memInfo.availMem)
+                    .put("memoryUsedBytes", (memInfo.totalMem - memInfo.availMem).coerceAtLeast(0L))
+                    .put("jvmUsedBytes", jvm.totalMemory() - jvm.freeMemory())
+                    .put("jvmMaxBytes", jvm.maxMemory())
+                    .put("storageTotalBytes", rootDir.totalSpace)
+                    .put("storageFreeBytes", rootDir.usableSpace)
+                    .put("runtimeMode", rt.mode.label)
+                    .put("terminalSessions", termsArr)
+                    .put("downloads", downloadManager.listDownloads().optJSONArray("downloads") ?: JSONArray())
+                    .put("browserTabsCount", BrowserEngineManager.getStateJson().optJSONArray("tabs")?.length() ?: 0)
+                HttpProtocol.sendJson(out, "200 OK", metrics)
             }
 
             req.path == "/api/notifications/clear" && req.method == "POST" -> {
@@ -321,9 +400,48 @@ class LocalHostService : Service() {
                 HttpProtocol.sendJson(out, "200 OK", filesystemHandler.search(path, q))
             }
 
+            req.path == "/api/files/info" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
+                val info = filesystemHandler.fileInfo(path)
+                val rt = runtimeManager.status()
+                val rootDir = AlpineInstaller.rootfsDir(this)
+                info.put("prootBundled", rt.prootBundled)
+                info.put("prootActive", rt.mode == RuntimeMode.PROOT_ALPINE)
+                info.put("ubuntuInstalled", displayManager.isUbuntuInstalled())
+                info.put("vncInstalled", displayManager.isVncServerInstalled())
+                info.put(
+                    "wineInstalled",
+                    displayManager.isWineInstalled() ||
+                        File(rootDir, "usr/bin/wine").exists() ||
+                        File(rootDir, "usr/bin/wine64").exists()
+                )
+                info.put("box64Installed", displayManager.isBox64Installed())
+                info.put("qemuX64Installed", File(rootDir, "usr/bin/qemu-x86_64").exists())
+                HttpProtocol.sendJson(out, "200 OK", info)
+            }
+
             req.path == "/api/files/read" && req.method == "GET" -> {
                 val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
                 HttpProtocol.sendJson(out, "200 OK", filesystemHandler.readTextPreview(path))
+            }
+
+            req.path == "/api/files/raw" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
+                val file = filesystemHandler.resolveDownloadFile(path)
+                val mime = filesystemHandler.mimeTypeForName(file.name)
+                HttpProtocol.sendFileInline(out, file, mime, req.headers["range"])
+            }
+
+            req.path == "/api/files/archive-list" && req.method == "GET" -> {
+                val path = req.queryParams["path"] ?: throw IllegalArgumentException("Missing path")
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.listArchive(path))
+            }
+
+            req.path == "/api/files/archive-extract" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val path = body.getString("path")
+                val dest = body.optString("destination").takeIf { it.isNotBlank() }
+                HttpProtocol.sendJson(out, "200 OK", filesystemHandler.extractArchive(path, dest))
             }
 
             req.path == "/api/files/download" && req.method == "GET" -> {
@@ -399,7 +517,9 @@ class LocalHostService : Service() {
                             .put("id", s.id)
                             .put("title", s.title)
                             .put("cwd", s.cwd)
+                            .put("shellName", s.shellName)
                             .put("running", s.activeProcess != null)
+                            .put("interactiveAlive", s.shellProcess?.isAlive == true)
                             .put("history", JSONArray(s.history))
                     )
                 }
@@ -415,11 +535,18 @@ class LocalHostService : Service() {
                 } else {
                     val s = terminalManager.createSession(
                         title = body.optString("title"),
-                        initialCwd = body.optString("cwd", "/home/tower")
+                        initialCwd = body.optString("cwd", "/home/tower"),
+                        shellPreference = body.optString("shellPreference", "auto"),
+                        startInteractive = body.optBoolean("startInteractive", false)
                     )
                     HttpProtocol.sendJson(
                         out, "200 OK",
-                        JSONObject().put("id", s.id).put("title", s.title).put("cwd", s.cwd)
+                        JSONObject()
+                            .put("id", s.id)
+                            .put("title", s.title)
+                            .put("cwd", s.cwd)
+                            .put("shellName", s.shellName)
+                            .put("interactiveAlive", s.shellProcess?.isAlive == true)
                     )
                 }
             }
@@ -435,8 +562,8 @@ class LocalHostService : Service() {
                     JSONObject()
                         .put("sessionId", res.sessionId)
                         .put("cwd", res.cwd)
+                        .put("shellName", res.shellName)
                         .put("command", res.command)
-                        .put("translatedCommand", res.translatedCommand)
                         .put("exitCode", res.exitCode)
                         .put("stdout", res.stdout)
                         .put("stderr", res.stderr)
@@ -445,6 +572,45 @@ class LocalHostService : Service() {
                         .put("durationMs", res.durationMs)
                         .put("mode", res.mode.id)
                 )
+            }
+
+            req.path == "/api/terminal/write" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val sessionId = body.optString("sessionId")
+                val data = body.optString("data")
+                val s = terminalManager.writeInteractiveInput(sessionId, data)
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    JSONObject()
+                        .put("sessionId", s.id)
+                        .put("shellName", s.shellName)
+                        .put("alive", s.shellProcess?.isAlive == true)
+                )
+            }
+
+            req.path == "/api/terminal/read" && req.method == "GET" -> {
+                val sessionId = req.queryParams["sessionId"]
+                val offset = req.queryParams["offset"]?.toIntOrNull() ?: 0
+                val chunk = terminalManager.readInteractiveOutput(sessionId, offset)
+                HttpProtocol.sendJson(
+                    out, "200 OK",
+                    JSONObject()
+                        .put("sessionId", chunk.sessionId)
+                        .put("shellName", chunk.shellName)
+                        .put("alive", chunk.alive)
+                        .put("offset", chunk.offset)
+                        .put("nextOffset", chunk.nextOffset)
+                        .put("data", chunk.data)
+                )
+            }
+
+            req.path == "/api/terminal/signal" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val ok = terminalManager.signalSession(
+                    body.optString("sessionId"),
+                    body.optString("signal", "SIGINT")
+                )
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("signaled", ok))
             }
 
             req.path == "/api/terminal/terminate" && req.method == "POST" -> {
@@ -458,6 +624,89 @@ class LocalHostService : Service() {
                 val prefix = req.queryParams["prefix"] ?: ""
                 val list = terminalManager.suggestCompletions(sessionId, prefix)
                 HttpProtocol.sendJson(out, "200 OK", JSONObject().put("suggestions", JSONArray(list)))
+            }
+
+            // Package Manager & First-Run Wizard API
+            req.path == "/api/packages/catalog" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", packageManager.getCatalogJson())
+            }
+
+            req.path == "/api/packages/install" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val idsArr = body.optJSONArray("packageIds")
+                if (idsArr != null) {
+                    val ids = (0 until idsArr.length()).map { idsArr.getString(it) }
+                    val completeWizard = body.optBoolean("completeWizard", false)
+                    HttpProtocol.sendJson(out, "200 OK", packageManager.installBatch(ids, completeWizard))
+                } else {
+                    val pkgId = body.getString("packageId")
+                    HttpProtocol.sendJson(out, "200 OK", packageManager.installPackage(pkgId))
+                }
+            }
+
+            req.path == "/api/packages/remove" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", packageManager.removePackage(body.getString("packageId")))
+            }
+
+            req.path == "/api/packages/check-updates" && req.method == "POST" -> {
+                HttpProtocol.sendJson(out, "200 OK", packageManager.checkForUpdates())
+            }
+
+            req.path == "/api/packages/update-all" && req.method == "POST" -> {
+                HttpProtocol.sendJson(out, "200 OK", packageManager.updateAll())
+            }
+
+            req.path == "/api/packages/wizard" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                when (body.optString("action", "complete")) {
+                    "complete" -> packageManager.markWizardCompleted(true)
+                    "defer" -> packageManager.markWizardCompleted(true)
+                    "reset" -> packageManager.markWizardCompleted(false)
+                }
+                HttpProtocol.sendJson(out, "200 OK", packageManager.getCatalogJson())
+            }
+
+            // Download Manager API
+            req.path == "/api/downloads/list" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", downloadManager.listDownloads())
+            }
+
+            req.path == "/api/downloads/start" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val dl = downloadManager.startDownload(
+                    rawUrl = body.getString("url"),
+                    destinationDir = body.optString("destinationDir", "/home/tower/Downloads"),
+                    customFilename = body.optString("filename").takeIf { it.isNotBlank() },
+                    expectedSha256 = body.optString("sha256").takeIf { it.isNotBlank() }
+                )
+                HttpProtocol.sendJson(out, "200 OK", dl.toJson())
+            }
+
+            req.path == "/api/downloads/pause" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", downloadManager.pauseDownload(body.getString("id")).toJson())
+            }
+
+            req.path == "/api/downloads/resume" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", downloadManager.resumeDownload(body.getString("id")).toJson())
+            }
+
+            req.path == "/api/downloads/cancel" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", downloadManager.cancelDownload(body.getString("id")).toJson())
+            }
+
+            req.path == "/api/downloads/retry" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                HttpProtocol.sendJson(out, "200 OK", downloadManager.retryDownload(body.getString("id")).toJson())
+            }
+
+            req.path == "/api/downloads/remove" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val removed = downloadManager.removeRecord(body.getString("id"))
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("removed", removed))
             }
 
             // Browser (Android Chromium WebView) API
@@ -512,6 +761,7 @@ class LocalHostService : Service() {
                     "click" -> BrowserEngineManager.dispatchClick(tabId, body.getDouble("x").toFloat(), body.getDouble("y").toFloat())
                     "scroll" -> BrowserEngineManager.dispatchScroll(tabId, body.optInt("dx", 0), body.optInt("dy", 0))
                     "text" -> BrowserEngineManager.dispatchTextInput(tabId, body.getString("text"), body.optBoolean("submit", false))
+                    "key" -> BrowserEngineManager.dispatchKey(tabId, body.getString("key"))
                     "resize" -> BrowserEngineManager.resize(body.getInt("width"), body.getInt("height"))
                     else -> throw IllegalArgumentException("Unknown input type")
                 }
@@ -526,6 +776,38 @@ class LocalHostService : Service() {
                     BrowserEngineManager.addBookmark(body.optString("title"), body.getString("url"))
                 }
                 HttpProtocol.sendJson(out, "200 OK", state)
+            }
+
+            // Linux X11 / VNC Desktop Display & Box64+Wine Runner API
+            req.path == "/api/display/status" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", displayManager.statusJson())
+            }
+
+            req.path == "/api/display/start" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val width = body.optInt("width", 1280)
+                val height = body.optInt("height", 720)
+                HttpProtocol.sendJson(out, "200 OK", displayManager.startDisplay(width, height))
+            }
+
+            req.path == "/api/display/stop" && req.method == "POST" -> {
+                HttpProtocol.sendJson(out, "200 OK", displayManager.stopDisplay())
+            }
+
+            req.path == "/api/display/launch" && req.method == "POST" -> {
+                val body = req.jsonBody()
+                val target = body.getString("target")
+                val cwd = body.optString("cwd", "/home/tower")
+                HttpProtocol.sendJson(out, "200 OK", displayManager.launchInDisplay(target, cwd))
+            }
+
+            req.path == "/api/display/logs" && req.method == "GET" -> {
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("logs", JSONArray(displayManager.getLogs())))
+            }
+
+            req.path == "/api/display/logs/clear" && req.method == "POST" -> {
+                displayManager.clearLogs()
+                HttpProtocol.sendJson(out, "200 OK", JSONObject().put("cleared", true))
             }
 
             else -> HttpProtocol.sendError(out, "404 Not Found", "Unknown endpoint: ${req.path}")
@@ -548,6 +830,9 @@ class LocalHostService : Service() {
     private fun stopHost() {
         serving = false
         authManager.clearSessions()
+        if (::displayManager.isInitialized) {
+            try { displayManager.stopDisplay() } catch (_: Exception) {}
+        }
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
         try { clientPool?.shutdownNow() } catch (_: Exception) {}

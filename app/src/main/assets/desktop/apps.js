@@ -1,13 +1,23 @@
 (function () {
-  const { WM, api, escapeHtml, formatBytes, toast, prompt, contextMenu, setTheme, setWallpaper, initDockMagnification } = window.MT;
+  const { WM, api, escapeHtml, formatBytes, toast, prompt, contextMenu, setTheme, setWallpaper, initDockMagnification, Icons } = window.MT;
 
   let latestSystemStatus = null;
+  let wizardAutoOpened = false;
 
-  // Notes & Text Editor (connected to real /home/tower/Notes and Linux files)
+  // Hydrate all static [data-svg] placeholders cleanly with vector SVG icons
+  function hydrateSvgIcons() {
+    document.querySelectorAll('[data-svg]').forEach(el => {
+      const name = el.getAttribute('data-svg');
+      const size = Number(el.getAttribute('data-size') || '16');
+      el.innerHTML = Icons.icon(name, size);
+    });
+  }
+
+  // Notes & Text Editor
   WM.registerApp('notes', {
     title: 'Notes',
-    width: 720,
-    height: 480,
+    width: 740,
+    height: 490,
     mount(container, win, opts) {
       let currentPath = opts.openFile || null;
 
@@ -38,7 +48,7 @@
           (data.entries || []).filter(e => !e.isDir).forEach(entry => {
             const btn = document.createElement('button');
             btn.className = 'side-btn' + (entry.path === currentPath ? ' active' : '');
-            btn.textContent = `📝 ${entry.name}`;
+            btn.innerHTML = `${Icons.icon('notes', 14)}<span>${escapeHtml(entry.name)}</span>`;
             btn.onclick = () => openFile(entry.path);
             listEl.appendChild(btn);
           });
@@ -72,8 +82,7 @@
         }
         try {
           await api('/api/files/write', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: currentPath, content: editorEl.value })
           });
           pathEl.textContent = currentPath;
@@ -88,8 +97,7 @@
         if (!name) return;
         const target = `/home/tower/Notes/${name}`;
         await api('/api/files/touch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: target, content: `# ${name}\n\n` })
         });
         openFile(target);
@@ -98,17 +106,15 @@
       if (opts?.openFile) openFile(opts.openFile);
       else loadNotesList();
 
-      return {
-        onOpen(o) { if (o?.openFile) openFile(o.openFile); }
-      };
+      return { onOpen(o) { if (o?.openFile) openFile(o.openFile); } };
     }
   });
 
   // System Settings
   WM.registerApp('settings', {
     title: 'System Settings',
-    width: 740,
-    height: 520,
+    width: 760,
+    height: 540,
     mount(container) {
       container.innerHTML = `<div class="settings-app">Loading system status…</div>`;
       const root = container.querySelector('.settings-app');
@@ -120,7 +126,7 @@
         root.innerHTML = `
           <div class="settings-card">
             <h3>Appearance & Desktop</h3>
-            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
               <button class="btn-secondary" data-theme="dark">Dark Mode</button>
               <button class="btn-secondary" data-theme="light">Light Mode</button>
               <button class="btn-secondary" data-wall="dusk">Blue Dusk</button>
@@ -136,14 +142,17 @@
             <div class="kv-grid">
               <div class="kv-box"><small>RUNTIME MODE</small><strong>${escapeHtml(rt.modeLabel || 'Unknown')}</strong></div>
               <div class="kv-box"><small>ALPINE ROOTFS</small><strong>${rt.alpineInstalled ? escapeHtml(rt.alpineVersion || 'Installed') : 'Not Installed'}</strong></div>
-              <div class="kv-box"><small>PROOT NATIVE BINARY</small><strong>${rt.prootBundled ? 'Bundled (libproot.so)' : 'Not Bundled in this APK'}</strong></div>
-              <div class="kv-box"><small>POWERSHELL (pwsh)</small><strong>${rt.powerShellInstalled ? 'Installed' : 'Not Installed (Wrapper Active)'}</strong></div>
+              <div class="kv-box"><small>PROOT BINARY</small><strong>${rt.prootBundled ? 'Bundled (libproot.so)' : 'Not Bundled in this APK'}</strong></div>
+              <div class="kv-box"><small>DEFAULT SHELL</small><strong>${escapeHtml(rt.defaultShellName || 'sh')}</strong></div>
+              <div class="kv-box"><small>POWERSHELL (pwsh)</small><strong>${rt.powerShellInstalled ? 'Installed' : 'Not Installed'}</strong></div>
+              <div class="kv-box"><small>WINE / QEMU x64</small><strong>${rt.wineInstalled ? 'Wine Ready' : (rt.qemuX64Installed ? 'QEMU x64 Installed' : 'Not Installed')}</strong></div>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
               <button class="btn-primary" id="st-run-selftest">Run Runtime Self-Test</button>
+              <button class="btn-secondary" id="st-open-packages">Open Package Manager</button>
               ${!rt.alpineInstalled ? '<button class="btn-secondary" id="st-install-alpine">Install Alpine ARM64 Base</button>' : ''}
             </div>
-            <div class="code-box" id="st-selftest-out">Click "Run Runtime Self-Test" to execute: /bin/sh -c "uname -m && echo MOBILE_TOWER_READY"</div>
+            <div class="code-box" id="st-selftest-out">Click "Run Runtime Self-Test" to execute: /bin/sh -c "uname -m &amp;&amp; echo MOBILE_TOWER_READY"</div>
           </div>
 
           <div class="settings-card">
@@ -161,6 +170,7 @@
 
         root.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => setTheme(b.dataset.theme));
         root.querySelectorAll('[data-wall]').forEach(b => b.onclick = () => setWallpaper(b.dataset.wall));
+        root.querySelector('#st-open-packages').onclick = () => WM.openApp('packages');
         root.querySelector('#st-run-selftest').onclick = async () => {
           const outBox = root.querySelector('#st-selftest-out');
           outBox.textContent = 'Running real process test…';
@@ -186,16 +196,16 @@
   // About Mobile Tower
   WM.registerApp('about', {
     title: 'About Mobile Tower',
-    width: 520,
-    height: 410,
+    width: 540,
+    height: 430,
     mount(container) {
       const rt = latestSystemStatus?.runtime || {};
       container.innerHTML = `
         <div class="settings-app" style="text-align:center;align-items:center">
-          <div class="glyph glyph-purple" style="width:72px;height:72px;font-size:34px;border-radius:20px">🗼</div>
+          <div class="glyph glyph-purple" style="width:72px;height:72px;border-radius:20px">${Icons.icon('tower', 34)}</div>
           <h2 style="margin:6px 0 0">MOBILE TOWER</h2>
-          <p class="cc-sub" style="max-width:400px">
-            Phone-powered desktop workspace hosted on Android and streamed over your local Wi-Fi network.
+          <p class="cc-sub" style="max-width:420px">
+            Phone-powered ARM64 Linux desktop workspace hosted natively on Android and accessed over your local network.
           </p>
           <div class="kv-grid" style="width:100%;text-align:left">
             <div class="kv-box"><small>HOST DEVICE</small><strong>${escapeHtml(latestSystemStatus?.hostName || 'Android Host')}</strong></div>
@@ -208,20 +218,38 @@
     }
   });
 
-  // Menu Bar, Overlays, Spotlight, Control Center, Notification Center, Keyboard Shortcuts
+  function renderCalendarPopover() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const today = now.getDate();
+    document.getElementById('cal-month-title').textContent = now.toLocaleDateString([], { month: 'long', year: 'numeric' });
+    document.getElementById('cal-full-date').textContent = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const grid = document.getElementById('cal-grid');
+    const headers = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(d => `<div class="cal-head">${d}</div>`).join('');
+    const blanks = Array.from({ length: firstDay }, () => '<div></div>').join('');
+    const days = Array.from({ length: daysInMonth }, (_, i) => {
+      const d = i + 1;
+      return `<div class="cal-day${d === today ? ' today' : ''}">${d}</div>`;
+    }).join('');
+    grid.innerHTML = headers + blanks + days;
+  }
+
   function initDesktopShell() {
+    hydrateSvgIcons();
     const savedTheme = localStorage.getItem('mt_theme') || 'dark';
     const savedWall = localStorage.getItem('mt_wallpaper') || 'dusk';
     setTheme(savedTheme);
     setWallpaper(savedWall);
     initDockMagnification();
 
-    // Open apps from Desktop Icons & Dock
     document.querySelectorAll('[data-open]').forEach(el => {
       el.addEventListener('click', () => WM.openApp(el.getAttribute('data-open')));
     });
 
-    // Menu bar dropdowns
     document.querySelectorAll('.mb-item[data-menu]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -238,8 +266,13 @@
         const act = btn.dataset.action;
         document.querySelectorAll('.mb-dropdown').forEach(d => d.classList.remove('open'));
         if (act === 'new-terminal') WM.openApp('terminal');
+        else if (act === 'open-display') WM.openApp('display');
         else if (act === 'open-files') WM.openApp('files');
         else if (act === 'open-browser') WM.openApp('browser');
+        else if (act === 'open-packages') WM.openApp('packages');
+        else if (act === 'open-downloads') WM.openApp('downloads');
+        else if (act === 'open-wizard') WM.openApp('wizard');
+        else if (act === 'open-monitor') WM.openApp('monitor');
         else if (act === 'open-settings') WM.openApp('settings');
         else if (act === 'open-about') WM.openApp('about');
         else if (act === 'close-window' && WM.activeId) WM.closeWindow(WM.activeId);
@@ -261,34 +294,29 @@
       });
     });
 
-    // Desktop right-click context menu
     document.getElementById('desktop').addEventListener('contextmenu', (e) => {
       if (e.target.closest('.mt-window') || e.target.closest('.desktop-icon')) return;
       e.preventDefault();
       contextMenu(e.clientX, e.clientY, [
+        { label: 'Open Linux Display (Full Computer)', action: () => WM.openApp('display') },
         { label: 'Open Files', action: () => WM.openApp('files') },
         { label: 'Open Terminal', action: () => WM.openApp('terminal') },
         { label: 'Open Browser', action: () => WM.openApp('browser') },
+        { label: 'Package Manager', action: () => WM.openApp('packages') },
+        { label: 'Download Manager', action: () => WM.openApp('downloads') },
         { sep: true },
         { label: 'Toggle Dark / Light', action: () => setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark') },
+        { label: 'System Monitor', action: () => WM.openApp('monitor') },
         { label: 'System Settings', action: () => WM.openApp('settings') }
       ]);
     });
 
-    // Global click dismisses popovers/context menus
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.mb-menu-wrap')) {
-        document.querySelectorAll('.mb-dropdown').forEach(d => d.classList.remove('open'));
-      }
-      if (!e.target.closest('#context-menu')) {
-        document.getElementById('context-menu').hidden = true;
-      }
-      if (!e.target.closest('#control-center') && !e.target.closest('#mb-control-btn')) {
-        document.getElementById('control-center').hidden = true;
-      }
-      if (!e.target.closest('#notification-center') && !e.target.closest('#mb-notif-btn')) {
-        document.getElementById('notification-center').hidden = true;
-      }
+      if (!e.target.closest('.mb-menu-wrap')) document.querySelectorAll('.mb-dropdown').forEach(d => d.classList.remove('open'));
+      if (!e.target.closest('#context-menu')) document.getElementById('context-menu').hidden = true;
+      if (!e.target.closest('#control-center') && !e.target.closest('#mb-control-btn')) document.getElementById('control-center').hidden = true;
+      if (!e.target.closest('#notification-center') && !e.target.closest('#mb-notif-btn')) document.getElementById('notification-center').hidden = true;
+      if (!e.target.closest('#calendar-popover') && !e.target.closest('#mb-clock')) document.getElementById('calendar-popover').hidden = true;
     });
 
     document.getElementById('mb-brand-btn').onclick = () => WM.openApp('about');
@@ -299,19 +327,28 @@
       const cc = document.getElementById('control-center');
       cc.hidden = !cc.hidden;
       document.getElementById('notification-center').hidden = true;
+      document.getElementById('calendar-popover').hidden = true;
     };
     document.getElementById('mb-notif-btn').onclick = (e) => {
       e.stopPropagation();
       const nc = document.getElementById('notification-center');
       nc.hidden = !nc.hidden;
       document.getElementById('control-center').hidden = true;
+      document.getElementById('calendar-popover').hidden = true;
+    };
+    document.getElementById('mb-clock').onclick = (e) => {
+      e.stopPropagation();
+      const cal = document.getElementById('calendar-popover');
+      if (cal.hidden) renderCalendarPopover();
+      cal.hidden = !cal.hidden;
+      document.getElementById('control-center').hidden = true;
+      document.getElementById('notification-center').hidden = true;
     };
     document.getElementById('notif-clear-btn').onclick = async () => {
       await api('/api/notifications/clear', { method: 'POST' });
       pollSystemStatus();
     };
 
-    // Control Center controls
     document.querySelectorAll('[data-set-theme]').forEach(b => b.onclick = () => setTheme(b.dataset.setTheme));
     document.querySelectorAll('[data-set-wall]').forEach(b => b.onclick = () => setWallpaper(b.dataset.setWall));
     document.getElementById('cc-settings-btn').onclick = () => {
@@ -339,12 +376,16 @@
 
     async function renderSpotlight(q) {
       const apps = [
-        { id: 'files', icon: '📁', name: 'Files', meta: 'Linux File Manager' },
-        { id: 'terminal', icon: '⌘', name: 'Terminal', meta: 'PowerShell-Inspired Linux Shell' },
-        { id: 'browser', icon: '🌐', name: 'Browser', meta: 'Chromium WebView Engine' },
-        { id: 'notes', icon: '📝', name: 'Notes', meta: 'Text & Markdown Editor' },
-        { id: 'settings', icon: '⚙️', name: 'System Settings', meta: 'Appearance & Runtime Diagnostics' },
-        { id: 'about', icon: '🗼', name: 'About Mobile Tower', meta: 'Host Info' }
+        { id: 'display', icon: Icons.icon('desktop', 16), name: 'Linux Display', meta: 'Full X11/XFCE Desktop & Box64+Wine' },
+        { id: 'files', icon: Icons.icon('folder', 16), name: 'Files', meta: 'Linux File Manager & Preview' },
+        { id: 'terminal', icon: Icons.icon('terminal', 16), name: 'Terminal', meta: 'Interactive Linux Shell' },
+        { id: 'browser', icon: Icons.icon('browser', 16), name: 'Browser', meta: 'Chromium WebView Engine' },
+        { id: 'packages', icon: Icons.icon('packages', 16), name: 'Package Manager', meta: 'Install & Update Software' },
+        { id: 'downloads', icon: Icons.icon('downloads', 16), name: 'Download Manager', meta: 'Resumable File Downloads' },
+        { id: 'monitor', icon: Icons.icon('monitor', 16), name: 'System Monitor', meta: 'CPU, Memory & Processes' },
+        { id: 'notes', icon: Icons.icon('notes', 16), name: 'Notes', meta: 'Text & Markdown Editor' },
+        { id: 'settings', icon: Icons.icon('settings', 16), name: 'System Settings', meta: 'Appearance & Runtime Diagnostics' },
+        { id: 'about', icon: Icons.icon('tower', 16), name: 'About Mobile Tower', meta: 'Host Info' }
       ].filter(a => !q || a.name.toLowerCase().includes(q.toLowerCase()) || a.meta.toLowerCase().includes(q.toLowerCase()));
 
       let files = [];
@@ -366,10 +407,11 @@
       files.forEach(f => {
         const row = document.createElement('button');
         row.className = 'spot-row';
-        row.innerHTML = `<span>${f.isDir ? '📁' : '📄'}</span><strong>${escapeHtml(f.name)}</strong><span class="spot-meta">${escapeHtml(f.path)}</span>`;
+        row.innerHTML = `<span>${Icons.fileIcon(f.category, 16)}</span><strong>${escapeHtml(f.name)}</strong><span class="spot-meta">${escapeHtml(f.path)}</span>`;
         row.onclick = () => {
           spotBackdrop.hidden = true;
           if (f.isDir) WM.openApp('files', { path: f.path });
+          else if (window.MT.Preview) window.MT.Preview.open(f.path);
           else WM.openApp('notes', { openFile: f.path });
         };
         spotResults.appendChild(row);
@@ -380,7 +422,6 @@
     spotBackdrop.addEventListener('click', (e) => { if (e.target === spotBackdrop) spotBackdrop.hidden = true; });
     spotInput.addEventListener('input', () => renderSpotlight(spotInput.value));
 
-    // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -390,6 +431,7 @@
         spotBackdrop.hidden = true;
         document.getElementById('control-center').hidden = true;
         document.getElementById('notification-center').hidden = true;
+        document.getElementById('calendar-popover').hidden = true;
         document.getElementById('context-menu').hidden = true;
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && WM.activeId) {
         e.preventDefault();
@@ -397,7 +439,6 @@
       }
     });
 
-    // Clock
     function updateClock() {
       const now = new Date();
       document.getElementById('mb-clock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -405,7 +446,6 @@
     updateClock();
     setInterval(updateClock, 15000);
 
-    // Poll system status & notifications
     async function pollSystemStatus() {
       try {
         const st = await api('/api/system/status');
@@ -428,13 +468,16 @@
         list.innerHTML = notifs.length === 0
           ? '<p class="cc-sub">No notifications.</p>'
           : notifs.map(n => `<div class="notif-card"><b>${escapeHtml(n.title)}</b><p>${escapeHtml(n.message)}</p></div>`).join('');
+
+        if (!wizardAutoOpened && st.wizardCompleted === false) {
+          wizardAutoOpened = true;
+          WM.openApp('wizard');
+        }
       } catch (_) {}
     }
 
     pollSystemStatus();
-    setInterval(pollSystemStatus, 4000);
-
-    // Launch initial Files & Terminal workspace cleanly on first load
+    setInterval(pollSystemStatus, 4500);
     WM.openApp('files');
   }
 

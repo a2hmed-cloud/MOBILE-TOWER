@@ -27,8 +27,10 @@ object HttpProtocol {
     private const val MAX_HEADER_BYTES = 32 * 1024
     private const val MAX_BODY_BYTES = 64 * 1024 * 1024
 
-    fun readRequest(input: InputStream): HttpRequest? {
-        val buffered = BufferedInputStream(input, 16384)
+    fun readRequest(input: InputStream): HttpRequest? =
+        readRequest(input as? BufferedInputStream ?: BufferedInputStream(input, 16384))
+
+    fun readRequest(buffered: BufferedInputStream): HttpRequest? {
         val headerBytes = ByteArrayOutputStream()
         var state = 0
         var totalHeader = 0
@@ -171,6 +173,81 @@ object HttpProtocol {
                 val r = input.read(buf)
                 if (r < 0) break
                 output.write(buf, 0, r)
+            }
+        }
+        output.flush()
+    }
+
+    fun parseByteRange(rangeHeader: String?, fileLength: Long): LongRange? {
+        if (rangeHeader.isNullOrBlank() || fileLength <= 0L) return null
+        val match = Regex("""^bytes=(\d*)-(\d*)$""").find(rangeHeader.trim().lowercase(Locale.US))
+            ?: return null
+        val startStr = match.groupValues[1]
+        val endStr = match.groupValues[2]
+        if (startStr.isEmpty() && endStr.isEmpty()) return null
+
+        return if (startStr.isNotEmpty()) {
+            val start = startStr.toLongOrNull() ?: return null
+            if (start >= fileLength) return -1L..-1L
+            val end = if (endStr.isNotEmpty()) (endStr.toLongOrNull() ?: (fileLength - 1)).coerceAtMost(fileLength - 1) else (fileLength - 1)
+            if (end < start) -1L..-1L else start..end
+        } else {
+            val suffix = endStr.toLongOrNull() ?: return null
+            if (suffix <= 0L) return -1L..-1L
+            val start = (fileLength - suffix).coerceAtLeast(0L)
+            start..(fileLength - 1)
+        }
+    }
+
+    fun sendFileInline(output: OutputStream, file: File, contentType: String, rangeHeader: String? = null) {
+        val total = file.length()
+        val parsedRange = parseByteRange(rangeHeader, total)
+        if (parsedRange != null && parsedRange.first < 0L) {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+            sb.append("Content-Range: bytes */").append(total).append("\r\n")
+            sb.append("Content-Length: 0\r\n")
+            sb.append("Connection: close\r\n\r\n")
+            output.write(sb.toString().toByteArray(Charsets.UTF_8))
+            output.flush()
+            return
+        }
+
+        val start = parsedRange?.first ?: 0L
+        val end = parsedRange?.last ?: (total - 1L).coerceAtLeast(0L)
+        val length = if (total == 0L) 0L else (end - start + 1L)
+        val status = if (parsedRange != null) "206 Partial Content" else "200 OK"
+        val safeName = file.name.replace("\"", "_")
+
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Content-Disposition: inline; filename=\"").append(safeName).append("\"\r\n")
+        sb.append("Accept-Ranges: bytes\r\n")
+        if (parsedRange != null) {
+            sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(total).append("\r\n")
+        }
+        sb.append("Content-Length: ").append(length).append("\r\n")
+        sb.append("Cache-Control: no-store\r\n")
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        if (contentType.startsWith("text/html") || contentType.startsWith("image/svg+xml")) {
+            sb.append("Content-Security-Policy: sandbox\r\n")
+        }
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.UTF_8))
+
+        if (length > 0L) {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray(32768)
+                var remaining = length
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val r = raf.read(buf, 0, toRead)
+                    if (r < 0) break
+                    output.write(buf, 0, r)
+                    remaining -= r
+                }
             }
         }
         output.flush()

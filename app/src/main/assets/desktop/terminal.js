@@ -1,62 +1,62 @@
 (function () {
-  const { WM, api, escapeHtml, toast } = window.MT;
-
-  const PS_CMDLETS = new Set([
-    'get-location', 'get-childitem', 'set-location', 'new-item',
-    'copy-item', 'move-item', 'remove-item', 'get-content',
-    'select-string', 'get-process', 'get-help'
-  ]);
+  const { WM, api, escapeHtml, toast, Icons } = window.MT;
 
   function highlightCommand(cmd) {
     return cmd.split(/(\s+)/).map((tok, idx) => {
       if (/^\s+$/.test(tok)) return tok;
-      if (idx === 0) {
-        const cls = PS_CMDLETS.has(tok.toLowerCase()) ? 'term-ps-hl' : 'term-cmd-hl';
-        return `<span class="${cls}">${escapeHtml(tok)}</span>`;
-      }
+      if (idx === 0) return `<span class="term-cmd-hl">${escapeHtml(tok)}</span>`;
       if (tok.startsWith('-')) return `<span class="term-flag-hl">${escapeHtml(tok)}</span>`;
       return escapeHtml(tok);
     }).join('');
   }
 
   WM.registerApp('terminal', {
-    title: 'Terminal · PowerShell-Inspired Linux Shell',
-    width: 780,
-    height: 500,
+    title: 'Terminal',
+    width: 820,
+    height: 520,
     mount(container, win, opts) {
       const state = {
         sessions: [],
         activeId: null,
         histIndex: -1,
         running: false,
-        logsBySession: new Map()
+        powerShellInstalled: false,
+        defaultShellName: 'sh',
+        logsBySession: new Map(),
+        streamOffsets: new Map(),
+        streamTimer: null,
+        destroyed: false
       };
 
       container.innerHTML = `
         <div class="term-app">
           <div class="term-tabs">
             <div class="term-tab-list" style="display:flex;gap:6px"></div>
-            <button class="btn-ghost" data-act="new-tab" title="New Terminal Tab">+ Tab</button>
+            <button class="btn-ghost" data-act="new-tab" title="New Shell Tab">+ Tab</button>
+            <button class="btn-ghost" data-act="new-pwsh-tab" hidden>+ pwsh</button>
             <span style="flex:1"></span>
-            <button class="btn-ghost" data-act="copy-log">Copy Output</button>
+            <button class="btn-ghost" data-act="toggle-stream" title="Toggle Persistent Interactive Stream">Stream: Off</button>
+            <button class="btn-ghost" data-act="copy-log">Copy</button>
             <button class="btn-ghost" data-act="clear">Clear</button>
-            <button class="btn-danger" data-act="stop" hidden>Stop (Ctrl+C)</button>
+            <button class="btn-danger" data-act="stop" hidden>Ctrl+C</button>
           </div>
           <div class="term-banner">
-            <span class="term-banner-label">PowerShell-Inspired Linux Shell · Checking runtime…</span>
-            <span style="opacity:.75">Type <code>help</code> · Tab for autocomplete</span>
+            <span class="term-banner-label">Checking Linux runtime…</span>
+            <span style="opacity:.75">Tab: autocomplete · Up/Down: history · Ctrl+C: interrupt</span>
           </div>
           <div class="term-output"></div>
           <div class="term-suggestions" hidden></div>
           <div class="term-input-row">
-            <span class="term-cwd-tag">PS MT:/home/tower&gt;</span>
-            <input class="term-input" placeholder="Enter Linux command (ls, pwd, uname -m) or PowerShell alias (Get-ChildItem)…" autocomplete="off" spellcheck="false">
-            <button class="btn-primary" data-act="run">Run</button>
+            <span class="term-cwd-tag">sh:/home/tower$</span>
+            <input class="term-input" placeholder="Enter Linux command (ls -la, uname -m, apk info, wine app.exe)…" autocomplete="off" spellcheck="false">
+            <button class="btn-primary" data-act="run">${Icons.icon('play', 14)} Run</button>
           </div>
         </div>
       `;
 
       const tabListEl = container.querySelector('.term-tab-list');
+      const pwshTabBtn = container.querySelector('[data-act="new-pwsh-tab"]');
+      const streamToggleBtn = container.querySelector('[data-act="toggle-stream"]');
       const outputEl = container.querySelector('.term-output');
       const bannerLabel = container.querySelector('.term-banner-label');
       const cwdTag = container.querySelector('.term-cwd-tag');
@@ -64,9 +64,14 @@
       const suggEl = container.querySelector('.term-suggestions');
       const stopBtn = container.querySelector('[data-act="stop"]');
 
+      function activeSession() {
+        return state.sessions.find(x => x.id === state.activeId) || null;
+      }
+
       function appendLog(sessionId, html) {
         const list = state.logsBySession.get(sessionId) || [];
         list.push(html);
+        if (list.length > 400) list.shift();
         state.logsBySession.set(sessionId, list);
         if (sessionId === state.activeId) {
           const div = document.createElement('div');
@@ -78,12 +83,16 @@
       }
 
       function renderActiveSession() {
-        const s = state.sessions.find(x => x.id === state.activeId);
+        const s = activeSession();
         if (!s) return;
-        cwdTag.textContent = `PS MT:${s.cwd}>`;
+        const sh = s.shellName || state.defaultShellName;
+        cwdTag.textContent = `${sh}:${s.cwd}$`;
+        streamToggleBtn.textContent = s.interactiveMode ? 'Stream: Live' : 'Stream: Off';
+        stopBtn.hidden = !(state.running || s.interactiveMode);
+        win.titleEl.textContent = `Terminal (${sh}) — ${s.cwd}`;
+
         outputEl.innerHTML = '';
-        const list = state.logsBySession.get(s.id) || [];
-        list.forEach(html => {
+        (state.logsBySession.get(s.id) || []).forEach(html => {
           const div = document.createElement('div');
           div.className = 'term-entry';
           div.innerHTML = html;
@@ -98,7 +107,10 @@
         state.sessions.forEach(s => {
           const btn = document.createElement('div');
           btn.className = 'term-tab' + (s.id === state.activeId ? ' active' : '');
-          btn.innerHTML = `<span>${escapeHtml(s.title)}</span>${state.sessions.length > 1 ? '<button class="close-t" style="font-size:12px;opacity:.7">×</button>' : ''}`;
+          const closeHtml = state.sessions.length > 1
+            ? `<button class="close-t" aria-label="Close tab" style="font-size:12px;opacity:.7">x</button>`
+            : '';
+          btn.innerHTML = `<span>${escapeHtml(s.title)} (${escapeHtml(s.shellName || state.defaultShellName)})</span>${closeHtml}`;
           btn.onclick = (e) => {
             if (e.target.classList.contains('close-t')) {
               closeSession(s.id);
@@ -113,23 +125,49 @@
         });
       }
 
+      async function pollInteractiveStreams() {
+        if (state.destroyed) return;
+        const winObj = WM.windows.get('terminal');
+        if (winObj && winObj.minimized) return;
+        for (const s of state.sessions) {
+          if (!s.interactiveMode) continue;
+          const off = state.streamOffsets.get(s.id) || 0;
+          try {
+            const chunk = await api(`/api/terminal/read?sessionId=${encodeURIComponent(s.id)}&offset=${off}`);
+            if (chunk.nextOffset > off) {
+              state.streamOffsets.set(s.id, chunk.nextOffset);
+            }
+            if (chunk.data) {
+              appendLog(s.id, `<div class="term-stdout">${escapeHtml(chunk.data)}</div>`);
+            }
+          } catch (_) {}
+        }
+      }
+
       async function initSessions() {
         try {
           const status = await api('/api/system/status');
           const rt = status.runtime || {};
-          const psNote = rt.powerShellInstalled ? 'pwsh detected' : 'pwsh not installed · Linux POSIX backend';
-          bannerLabel.textContent = `${rt.modeLabel || 'Linux Shell'} · ${psNote}`;
+          state.powerShellInstalled = Boolean(rt.powerShellInstalled);
+          state.defaultShellName = rt.defaultShellName || 'sh';
+          pwshTabBtn.hidden = !state.powerShellInstalled;
+
+          const psText = rt.powerShellInstalled ? 'pwsh installed' : 'pwsh not installed';
+          bannerLabel.textContent = `${rt.modeLabel || 'Linux Shell'} · Shell: ${state.defaultShellName} · ${psText}`;
 
           const data = await api('/api/terminal/sessions');
-          state.sessions = data.sessions || [];
-          if (opts.cwd) {
-            await createSession(opts.cwd);
+          state.sessions = (data.sessions || []).map(s => ({ ...s, interactiveMode: Boolean(s.interactiveAlive) }));
+          if (opts.cwd || opts.command) {
+            await createSession(opts.cwd || '/home/tower', 'auto', opts.command || null);
             return;
           }
           if (state.sessions.length > 0) {
             state.activeId = state.sessions[0].id;
             if (!state.logsBySession.has(state.activeId)) {
-              appendLog(state.activeId, `<div class="term-stdout">MOBILE TOWER Terminal ready (${escapeHtml(rt.modeLabel || '')}).\nAll commands execute on the Android host in real time.</div>`);
+              appendLog(
+                state.activeId,
+                `<div class="term-stdout">MOBILE TOWER Terminal ready (${escapeHtml(rt.modeLabel || '')}, shell: ${escapeHtml(state.defaultShellName)}).</div>`
+              );
             }
             renderActiveSession();
           }
@@ -138,19 +176,28 @@
         }
       }
 
-      async function createSession(initialCwd = '/home/tower') {
+      async function createSession(initialCwd = '/home/tower', shellPreference = 'auto', initialCmd = null, interactive = false) {
         try {
           const s = await api('/api/terminal/sessions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'create', cwd: initialCwd })
+            body: JSON.stringify({
+              action: 'create',
+              cwd: initialCwd,
+              shellPreference,
+              startInteractive: interactive
+            })
           });
           s.history = [];
+          s.interactiveMode = Boolean(interactive || s.interactiveAlive);
           state.sessions.push(s);
           state.activeId = s.id;
-          appendLog(s.id, `<div class="term-stdout">Started session ${escapeHtml(s.title)} in ${escapeHtml(s.cwd)}</div>`);
+          appendLog(s.id, `<div class="term-stdout">Started ${escapeHtml(s.shellName)} session in ${escapeHtml(s.cwd)}</div>`);
           renderActiveSession();
           inputEl.focus();
+          if (initialCmd) {
+            await runCommand(initialCmd);
+          }
         } catch (err) { toast(err.message); }
       }
 
@@ -171,24 +218,40 @@
 
       async function runCommand(cmdText) {
         const cmd = cmdText.trim();
-        if (!cmd || state.running) return;
-        const session = state.sessions.find(s => s.id === state.activeId);
+        const session = activeSession();
         if (!session) return;
 
-        if (cmd === 'clear' || cmd === 'Clear-Host' || cmd === 'cls') {
+        if (cmd === 'clear') {
           state.logsBySession.set(session.id, []);
           outputEl.innerHTML = '';
           inputEl.value = '';
           return;
         }
+        if (!cmd && !session.interactiveMode) return;
 
         session.history = session.history || [];
-        if (session.history[session.history.length - 1] !== cmd) session.history.push(cmd);
+        if (cmd && session.history[session.history.length - 1] !== cmd) session.history.push(cmd);
         state.histIndex = -1;
         inputEl.value = '';
         suggEl.hidden = true;
 
-        const promptCopy = `PS MT:${session.cwd}> `;
+        if (session.interactiveMode) {
+          appendLog(session.id, `<div><span class="term-prompt-line">&gt; </span>${highlightCommand(cmd)}</div>`);
+          try {
+            await api('/api/terminal/write', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sessionId: session.id, data: `${cmd}\n` })
+            });
+            setTimeout(pollInteractiveStreams, 120);
+          } catch (err) {
+            appendLog(session.id, `<div class="term-stderr">${escapeHtml(err.message)}</div>`);
+          }
+          return;
+        }
+
+        if (state.running) return;
+        const promptCopy = `${session.shellName || state.defaultShellName}:${session.cwd}$ `;
         state.running = true;
         stopBtn.hidden = false;
 
@@ -196,10 +259,12 @@
           const res = await api('/api/terminal/exec', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId: session.id, command: cmd, timeoutMs: 25000 })
+            body: JSON.stringify({ sessionId: session.id, command: cmd, timeoutMs: 30000 })
           });
           session.cwd = res.cwd;
-          cwdTag.textContent = `PS MT:${session.cwd}>`;
+          session.shellName = res.shellName || session.shellName;
+          cwdTag.textContent = `${session.shellName}:${session.cwd}$`;
+          win.titleEl.textContent = `Terminal (${session.shellName}) — ${session.cwd}`;
 
           let html = `<div><span class="term-prompt-line">${escapeHtml(promptCopy)}</span>${highlightCommand(cmd)}</div>`;
           if (res.stdout) html += `<div class="term-stdout">${escapeHtml(res.stdout)}</div>`;
@@ -212,7 +277,7 @@
           appendLog(session.id, `<div class="term-stderr">Request failed: ${escapeHtml(err.message)}</div>`);
         } finally {
           state.running = false;
-          stopBtn.hidden = true;
+          stopBtn.hidden = !(session.interactiveMode);
           inputEl.focus();
         }
       }
@@ -222,10 +287,7 @@
         try {
           const data = await api(`/api/terminal/complete?sessionId=${encodeURIComponent(state.activeId)}&prefix=${encodeURIComponent(val)}`);
           const list = data.suggestions || [];
-          if (list.length === 0) {
-            suggEl.hidden = true;
-            return;
-          }
+          if (list.length === 0) { suggEl.hidden = true; return; }
           if (list.length === 1) {
             applyCompletion(list[0]);
             suggEl.hidden = true;
@@ -250,7 +312,7 @@
       }
 
       inputEl.addEventListener('keydown', (e) => {
-        const s = state.sessions.find(x => x.id === state.activeId);
+        const s = activeSession();
         const hist = s?.history || [];
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -277,14 +339,28 @@
         } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
           e.preventDefault();
           runCommand('clear');
-        } else if (e.ctrlKey && e.key.toLowerCase() === 'c' && state.running) {
+        } else if (e.ctrlKey && e.key.toLowerCase() === 'c') {
           e.preventDefault();
           stopBtn.click();
         }
       });
 
       container.querySelector('[data-act="run"]').onclick = () => runCommand(inputEl.value);
-      container.querySelector('[data-act="new-tab"]').onclick = () => createSession('/home/tower');
+      container.querySelector('[data-act="new-tab"]').onclick = () => createSession('/home/tower', 'auto');
+      pwshTabBtn.onclick = () => createSession('/home/tower', 'pwsh', null, true);
+      streamToggleBtn.onclick = async () => {
+        const s = activeSession();
+        if (!s) return;
+        s.interactiveMode = !s.interactiveMode;
+        if (s.interactiveMode) {
+          await api('/api/terminal/write', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: s.id, data: `cd "${s.cwd}" 2>/dev/null || true\n` })
+          });
+        }
+        renderActiveSession();
+      };
       container.querySelector('[data-act="clear"]').onclick = () => runCommand('clear');
       container.querySelector('[data-act="copy-log"]').onclick = async () => {
         try {
@@ -294,16 +370,24 @@
       };
       stopBtn.onclick = async () => {
         if (!state.activeId) return;
-        await api('/api/terminal/terminate', {
+        await api('/api/terminal/signal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: state.activeId })
+          body: JSON.stringify({ sessionId: state.activeId, signal: 'SIGINT' })
         });
       };
 
       initSessions();
+      state.streamTimer = setInterval(pollInteractiveStreams, 350);
       return {
-        onOpen(o) { if (o?.cwd) createSession(o.cwd); else inputEl.focus(); }
+        onOpen(o) {
+          if (o?.cwd || o?.command) createSession(o.cwd || '/home/tower', 'auto', o.command || null);
+          else inputEl.focus();
+        },
+        onDestroy() {
+          state.destroyed = true;
+          clearInterval(state.streamTimer);
+        }
       };
     }
   });

@@ -52,4 +52,24 @@ class AuthAndHttpProtocolTest {
         assertEquals("/home/tower/test.txt", req.queryParams["path"])
         assertEquals("abc", req.jsonBody().getString("content"))
     }
+
+    @Test
+    fun `parses byte ranges and streams 206 Partial Content`() {
+        val range = HttpProtocol.parseByteRange("bytes=2-5", 10L)
+        assertEquals(2L..5L, range)
+
+        val invalidRange = HttpProtocol.parseByteRange("bytes=50-60", 10L)
+        assertEquals(-1L, invalidRange?.first)
+
+        val tmp = java.io.File.createTempFile("mt-range", ".txt").apply {
+            writeText("0123456789")
+            deleteOnExit()
+        }
+        val baos = java.io.ByteArrayOutputStream()
+        HttpProtocol.sendFileInline(baos, tmp, "text/plain", "bytes=3-6")
+        val rawResp = baos.toString(Charsets.UTF_8.name())
+        assertTrue(rawResp.startsWith("HTTP/1.1 206 Partial Content"))
+        assertTrue(rawResp.contains("Content-Range: bytes 3-6/10"))
+        assertTrue(rawResp.endsWith("\r\n\r\n3456"))
+    }
 }

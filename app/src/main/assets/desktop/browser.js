@@ -1,14 +1,14 @@
 (function () {
-  const { WM, api, escapeHtml, formatBytes, toast, prompt } = window.MT;
+  const { WM, api, escapeHtml, toast, Icons } = window.MT;
 
   WM.registerApp('browser', {
     title: 'Browser · Chromium Engine',
-    width: 920,
-    height: 600,
+    width: 940,
+    height: 620,
     mount(container, win, opts) {
       const state = {
         browserState: null,
-        drawer: null, // 'history' | 'downloads' | null
+        drawer: null, // 'history' | 'bookmarks' | null
         pollTimer: null,
         frameTimer: null,
         destroyed: false,
@@ -20,20 +20,23 @@
         <div class="browser-app">
           <div class="browser-tabs">
             <div class="b-tab-list" style="display:flex;gap:4px"></div>
-            <button class="btn-ghost" data-act="new-tab" title="New Tab">+</button>
+            <button class="btn-ghost" data-act="new-tab" title="New Tab">${Icons.icon('plus', 14)}</button>
+            <span style="flex:1"></span>
+            <span class="browser-engine-tag" style="font-size:11px;color:var(--text-muted);padding-right:8px">Chromium WebView</span>
           </div>
           <div class="browser-toolbar">
-            <button class="btn-secondary" data-op="back" title="Back">◀</button>
-            <button class="btn-secondary" data-op="forward" title="Forward">▶</button>
-            <button class="btn-secondary" data-op="reload" title="Reload">↻</button>
-            <button class="btn-secondary" data-op="home" title="Home">🏠</button>
+            <button class="btn-secondary" data-op="back" title="Back">${Icons.icon('back', 14)}</button>
+            <button class="btn-secondary" data-op="forward" title="Forward">${Icons.icon('forward', 14)}</button>
+            <button class="btn-secondary" data-op="reload" title="Reload">${Icons.icon('refresh', 14)}</button>
+            <button class="btn-secondary" data-op="home" title="Home">${Icons.icon('home', 14)}</button>
             <input class="browser-url" placeholder="Enter URL or search the web…" autocomplete="off" spellcheck="false">
-            <button class="btn-secondary" data-act="bookmark" title="Bookmark page">☆</button>
-            <button class="btn-secondary" data-act="history" title="History">🕘</button>
-            <button class="btn-secondary" data-act="downloads" title="Downloads">⬇️</button>
+            <button class="btn-secondary" data-act="bookmark" title="Bookmark Page">${Icons.icon('star', 14)}</button>
+            <button class="btn-secondary" data-act="history" title="History">${Icons.icon('history', 14)}</button>
+            <button class="btn-secondary" data-act="downloads" title="Download Manager">${Icons.icon('download', 14)}</button>
+            <button class="btn-secondary" data-act="fullscreen" title="Toggle Fullscreen">${Icons.icon('maximize', 14)}</button>
           </div>
           <div class="browser-bookmarks"></div>
-          <div class="browser-viewport">
+          <div class="browser-viewport" tabindex="0">
             <img class="browser-frame-img" alt="Chromium WebView Live Stream" draggable="false">
             <div class="browser-drawer" hidden></div>
           </div>
@@ -47,6 +50,7 @@
       `;
 
       const tabListEl = container.querySelector('.b-tab-list');
+      const engineTagEl = container.querySelector('.browser-engine-tag');
       const urlInput = container.querySelector('.browser-url');
       const bmBar = container.querySelector('.browser-bookmarks');
       const viewportEl = container.querySelector('.browser-viewport');
@@ -65,11 +69,18 @@
         state.vpWidth = bs.viewportWidth || 1024;
         state.vpHeight = bs.viewportHeight || 640;
 
+        const linuxBrowsers = [];
+        if (bs.linuxChromiumInstalled) linuxBrowsers.push('Alpine Chromium');
+        if (bs.linuxFirefoxInstalled) linuxBrowsers.push('Alpine Firefox');
+        engineTagEl.textContent = linuxBrowsers.length
+          ? `${bs.engine} · ${linuxBrowsers.join(', ')}`
+          : bs.engine;
+
         tabListEl.innerHTML = '';
         (bs.tabs || []).forEach(tab => {
           const el = document.createElement('button');
           el.className = 'browser-tab' + (tab.id === bs.activeTabId ? ' active' : '');
-          el.innerHTML = `<span>${escapeHtml(tab.title || tab.url)}</span>${bs.tabs.length > 1 ? '<span class="b-close" style="opacity:.6">×</span>' : ''}`;
+          el.innerHTML = `<span>${escapeHtml(tab.title || tab.url)}</span>${bs.tabs.length > 1 ? '<span class="b-close" style="opacity:.6">x</span>' : ''}`;
           el.onclick = async (e) => {
             if (e.target.classList.contains('b-close')) {
               const next = await api('/api/browser/tab', {
@@ -104,6 +115,15 @@
           pill.textContent = bm.title;
           pill.title = bm.url;
           pill.onclick = () => navigateTo(bm.url);
+          pill.oncontextmenu = async (e) => {
+            e.preventDefault();
+            const next = await api('/api/browser/bookmark', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'remove', id: bm.id })
+            });
+            renderState(next);
+            toast(`Removed bookmark "${bm.title}"`);
+          };
           bmBar.appendChild(pill);
         });
 
@@ -132,25 +152,6 @@
           drawerEl.querySelectorAll('[data-go]').forEach(b => {
             b.onclick = () => { state.drawer = null; drawerEl.hidden = true; navigateTo(b.dataset.go); };
           });
-        } else if (state.drawer === 'downloads') {
-          const items = bs.downloads || [];
-          drawerEl.innerHTML = `
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <strong>Downloads (/home/tower/Downloads)</strong>
-              <button class="btn-ghost" data-close-drawer>Close</button>
-            </div>
-            ${items.length === 0 ? '<p class="cc-sub">No downloads yet.</p>' : ''}
-            ${items.map(d => `
-              <div class="notif-card" style="margin-bottom:8px">
-                <b>${escapeHtml(d.filename)}</b>
-                <p>${escapeHtml(d.status)} · ${formatBytes(d.sizeBytes)}</p>
-                <button class="btn-ghost" style="margin-top:4px;padding:3px 6px" data-open-dl>Open in Files</button>
-              </div>
-            `).join('')}
-          `;
-          drawerEl.querySelectorAll('[data-open-dl]').forEach(b => {
-            b.onclick = () => WM.openApp('files', { path: '/home/tower/Downloads' });
-          });
         }
         drawerEl.querySelector('[data-close-drawer]').onclick = () => { state.drawer = null; drawerEl.hidden = true; };
       }
@@ -160,8 +161,7 @@
         const h = Math.max(320, Math.round(viewportEl.clientHeight));
         try {
           const bs = await api('/api/browser/input', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ type: 'resize', width: w, height: h })
           });
           renderState(bs);
@@ -172,8 +172,7 @@
         const cur = activeTab();
         try {
           const bs = await api('/api/browser/navigate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tabId: cur?.id, url })
           });
           renderState(bs);
@@ -183,6 +182,8 @@
 
       async function fetchState() {
         if (state.destroyed) return;
+        const winObj = WM.windows.get('browser');
+        if (winObj && winObj.minimized) return;
         try {
           const bs = await api('/api/browser/state');
           renderState(bs);
@@ -191,6 +192,8 @@
 
       async function fetchFrame() {
         if (state.destroyed) return;
+        const winObj = WM.windows.get('browser');
+        if (winObj && winObj.minimized) return;
         const cur = activeTab();
         if (!cur) return;
         try {
@@ -205,23 +208,35 @@
         } catch (_) {}
       }
 
-      // Click / Tap coordinate translation to Chromium WebView
       frameImg.addEventListener('click', async (e) => {
+        viewportEl.focus();
         const rect = frameImg.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         const x = ((e.clientX - rect.left) / rect.width) * state.vpWidth;
         const y = ((e.clientY - rect.top) / rect.height) * state.vpHeight;
         const cur = activeTab();
         await api('/api/browser/input', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'click', tabId: cur?.id, x, y })
         });
-        setTimeout(fetchFrame, 220);
-        setTimeout(fetchState, 350);
+        setTimeout(fetchFrame, 200);
+        setTimeout(fetchState, 320);
       });
 
-      // Wheel scroll forwarding
+      // Keyboard forwarding directly when browser viewport has focus
+      viewportEl.addEventListener('keydown', async (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key.length === 1 || ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          const cur = activeTab();
+          await api('/api/browser/input', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'key', tabId: cur?.id, key: e.key })
+          });
+          setTimeout(fetchFrame, 150);
+        }
+      });
+
       let scrollAccum = 0;
       let scrollTimer = null;
       viewportEl.addEventListener('wheel', (e) => {
@@ -234,8 +249,7 @@
           scrollTimer = null;
           const cur = activeTab();
           await api('/api/browser/input', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ type: 'scroll', tabId: cur?.id, dx: 0, dy })
           });
           setTimeout(fetchFrame, 120);
@@ -254,8 +268,7 @@
         btn.onclick = async () => {
           const cur = activeTab();
           const bs = await api('/api/browser/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tabId: cur?.id, op: btn.dataset.op })
           });
           renderState(bs);
@@ -287,16 +300,17 @@
         state.drawer = state.drawer === 'history' ? null : 'history';
         renderDrawer();
       };
-      container.querySelector('[data-act="downloads"]').onclick = () => {
-        state.drawer = state.drawer === 'downloads' ? null : 'downloads';
-        renderDrawer();
+      container.querySelector('[data-act="downloads"]').onclick = () => WM.openApp('downloads');
+      container.querySelector('[data-act="fullscreen"]').onclick = (e) => {
+        WM.toggleMaximize('browser');
+        e.currentTarget.innerHTML = Icons.icon(win.maximized ? 'minimize' : 'maximize', 14);
+        setTimeout(syncViewportSize, 160);
       };
 
       async function sendPageText(submit) {
         const cur = activeTab();
         await api('/api/browser/input', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ type: 'text', tabId: cur?.id, text: pageTextEl.value, submit })
         });
         if (submit) pageTextEl.value = '';

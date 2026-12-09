@@ -80,6 +80,11 @@ object BrowserEngineManager {
     @Volatile private var viewportWidth = 1024
     @Volatile private var viewportHeight = 640
     @Volatile private var initialized = false
+    @Volatile private var downloadDelegate: ((url: String, filename: String?, userAgent: String?) -> Unit)? = null
+
+    fun setDownloadDelegate(delegate: (url: String, filename: String?, userAgent: String?) -> Unit) {
+        downloadDelegate = delegate
+    }
 
     fun init(context: Context) {
         if (initialized) return
@@ -189,6 +194,8 @@ object BrowserEngineManager {
             .put("activeTabId", activeTabId ?: tabOrder.firstOrNull())
             .put("viewportWidth", viewportWidth)
             .put("viewportHeight", viewportHeight)
+            .put("linuxChromiumInstalled", ctx?.let { File(AlpineInstaller.rootfsDir(it), "usr/bin/chromium").exists() || File(AlpineInstaller.rootfsDir(it), "usr/bin/chromium-browser").exists() } ?: false)
+            .put("linuxFirefoxInstalled", ctx?.let { File(AlpineInstaller.rootfsDir(it), "usr/bin/firefox").exists() || File(AlpineInstaller.rootfsDir(it), "usr/bin/firefox-esr").exists() } ?: false)
             .put("tabs", tabsArr)
             .put("bookmarks", bmArr)
             .put("history", histArr)
@@ -353,6 +360,48 @@ object BrowserEngineManager {
         }
     }
 
+    fun dispatchKey(tabId: String?, key: String) {
+        runOnMainSync {
+            val wv = resolveWebView(tabId) ?: return@runOnMainSync
+            val escaped = JSONObject.quote(key)
+            val codeNum = when (key) {
+                "Enter" -> 13
+                "Backspace" -> 8
+                "Tab" -> 9
+                "Escape" -> 27
+                "ArrowUp" -> 38
+                "ArrowDown" -> 40
+                "ArrowLeft" -> 37
+                "ArrowRight" -> 39
+                else -> 0
+            }
+            val js = """
+                (function() {
+                  var el = document.activeElement || document.body;
+                  var k = $escaped;
+                  if (k === 'Backspace' && el && typeof el.value === 'string') {
+                    el.value = el.value.slice(0, -1);
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    return true;
+                  }
+                  if (k === 'Enter' && el && el.form) {
+                    el.form.submit();
+                    return true;
+                  }
+                  if (k.length === 1 && el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+                    el.value = (el.value || '') + k;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    return true;
+                  }
+                  el.dispatchEvent(new KeyboardEvent('keydown', { key: k, keyCode: $codeNum, which: $codeNum, bubbles: true }));
+                  el.dispatchEvent(new KeyboardEvent('keyup', { key: k, keyCode: $codeNum, which: $codeNum, bubbles: true }));
+                  return true;
+                })();
+            """.trimIndent()
+            wv.evaluateJavascript(js, null)
+        }
+    }
+
     fun captureFrameJpeg(tabId: String?): ByteArray? {
         var jpeg: ByteArray? = null
         runOnMainSync {
@@ -480,9 +529,14 @@ object BrowserEngineManager {
     private fun startDownload(dlUrl: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
         val ctx = appContext ?: return
         if (!dlUrl.startsWith("http://") && !dlUrl.startsWith("https://")) return
-        val dlDir = File(AlpineInstaller.homeDir(ctx), "Downloads").apply { mkdirs() }
         val guessedName = guessFilename(dlUrl, contentDisposition, mimeType)
         val safeName = guessedName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val delegate = downloadDelegate
+        if (delegate != null) {
+            delegate(dlUrl, safeName, userAgent)
+            return
+        }
+        val dlDir = File(AlpineInstaller.homeDir(ctx), "Downloads").apply { mkdirs() }
         val dest = File(dlDir, safeName)
         val item = DownloadItem(
             id = "dl-" + UUID.randomUUID().toString().take(6),
